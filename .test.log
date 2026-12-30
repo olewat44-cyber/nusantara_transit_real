@@ -1,0 +1,76 @@
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90mE:/koding/nusantara_explorer_web[39m
+
+ [32m✓[39m tests/engine/phase2-fix.test.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 24003[2mms[22m[39m
+   [32m✓[39m Fix Tahap 2 — Bug 1: builder rantai rel multi-titik [2m(5)[22m
+     [33m[2m✓[22m[39m P1→P2→P3→P4: titik lama tidak bergeser, segmen berurutan berbagi node bersama[33m 1473[2mms[22m[39m
+     [33m[2m✓[22m[39m TOO_LONG terpicu untuk panjang > 20.000 m (20.001 m)[33m 1086[2mms[22m[39m
+   [32m✓[39m Fix Tahap 2 — Bug 2: lengkungan fillet busur lingkaran [2m(3)[22m
+     [33m[2m✓[22m[39m belokan terhadap segmen lama di stasiun/node membuat kedua segmen ber-curve[33m 479[2mms[22m[39m
+   [32m✓[39m Fix Tahap 2 — Bug 3: koneksi rel ke stasiun & depo [2m(2)[22m
+     [33m[2m✓[22m[39m stasiun & depo bisa dihubungkan (constructing maupun active), konektivitas benar & invarian lulus[33m 1122[2mms[22m[39m
+   [32m✓[39m F2-9 — progress bar snapshot & format durasi [2m(6)[22m
+     [33m[2m✓[22m[39m anchor rel ber-curve berada di titik tengah sepanjang kurva[33m 775[2mms[22m[39m
+     [33m[2m✓[22m[39m anchor stasiun & depo cocok; progress naik monoton & tanpa NaN (totalTicks > 0)[33m 767[2mms[22m[39m
+     [33m[2m✓[22m[39m proyek selesai langsung hilang dari daftar overlay[33m 11063[2mms[22m[39m
+     [33m[2m✓[22m[39m save/load di tengah progress mempertahankan progress bar[33m 2101[2mms[22m[39m
+   [32m✓[39m F2-10 — kemiringan palsu Jakarta & interpolasi elevasi [2m(3)[22m
+     [33m[2m✓[22m[39m rute datar 4 segmen ~55 km di Jabodetabek lulus validasi (auto) tanpa GRADE_TOO_STEEP[33m 4382[2mms[22m[39m
+ [32m✓[39m tests/engine/phase2.test.ts [2m([22m[2m28 tests[22m[2m)[22m[33m 25903[2mms[22m[39m
+   [32m✓[39m Tahap 2 — state awal & snapshot [2m(2)[22m
+     [33m[2m✓[22m[39m snapshot.derived menghitung aset bersih, slot depo, proyek aktif & amplop anggaran[33m 411[2mms[22m[39m
+   [32m✓[39m Tahap 2 — stasiun & depo (SYS-05) [2m(5)[22m
+     [33m[2m✓[22m[39m buildStation membuat node + proyek queued, debit kas, lalu aktif setelah proyek selesai[33m 9603[2mms[22m[39m
+     [33m[2m✓[22m[39m menolak penempatan tidak valid: terlalu dekat, nama ganda, biaya berubah, kas kurang[33m 564[2mms[22m[39m
+     [33m[2m✓[22m[39m penempatan memakai RegionData: menolak luar wilayah & perairan, menerima daratan[33m 586[2mms[22m[39m
+     [33m[2m✓[22m[39m upgrade stasiun, kebijakan platform, renovasi, degradasi harian & penjualan[33m 402[2mms[22m[39m
+     [33m[2m✓[22m[39m buildDepot, upgradeDepot, tolak jual saat terhubung rel, lalu jual setelah rel dibongkar[33m 2106[2mms[22m[39m
+   [32m✓[39m Tahap 2 — jaringan rel (SYS-03) [2m(11)[22m
+     [33m[2m✓[22m[39m membangun rel antar dua stasiun: proyek queued → segmen aktif terhubung & terdebit[33m 1770[2mms[22m[39m
+     [33m[2m✓[22m[39m snap ke interior segmen memecah segmen lama, menambah node junction & wesel[33m 1974[2mms[22m[39m
+     [33m[2m✓[22m[39m aturan validasi: terlalu pendek, tumpang tindih, radius lengkung, platform penuh, biaya berubah[33m 1378[2mms[22m[39m
+     [33m[2m✓[22m[39m upgrade jalur ganda: mode tutup jalur & tanpa tutup jalur, lalu selesai[33m 3475[2mms[22m[39m
+   [32m✓[39m Tahap 2 — save/load, invariant & determinisme (SYS-13) [2m(4)[22m
+     [33m[2m✓[22m[39m roundtrip save dengan jaringan lengkap identik dan tick lanjutan deterministik[33m 818[2mms[22m[39m
+     [33m[2m✓[22m[39m payload rel dengan snap segmen membawa ID deterministik dan bertahan setelah save/load sebelum selesai[33m 1303[2mms[22m[39m
+     [33m[2m✓[22m[39m state dengan flag konektivitas basi dipulihkan saat load; state rusak tetap ditolak[33m 414[2mms[22m[39m
+ [32m✓[39m tests/engine/world.test.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 17334[2mms[22m[39m
+   [32m✓[39m Geodata & Koordinat (SYS-02) [2m(9)[22m
+     [33m[2m✓[22m[39m zones.json R0 ≤ 1.200 zona, tiap zona grid ±500 m dengan data populasi realistis[33m 14380[2mms[22m[39m
+     [33m[2m✓[22m[39m berkas R0 merakit RegionData lengkap (meta, terrain, inheritance, baseMap)[33m 1023[2mms[22m[39m
+     [33m[2m✓[22m[39m indonesia-base mencakup rentang kepulauan Indonesia (R0–R12)[33m 1263[2mms[22m[39m
+ [32m✓[39m tests/engine/prng-determinism.test.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 15369[2mms[22m[39m
+   [32m✓[39m Determinisme PRNG & Engine [2m(5)[22m
+     [33m[2m✓[22m[39m dua run terpisah dari seed sama selama 10.000 tick identik 100%[33m 498[2mms[22m[39m
+     [33m[2m✓[22m[39m urutan angka acak 100% identik untuk seed sama (10.000 undian)[33m 3992[2mms[22m[39m
+     [33m[2m✓[22m[39m state PRNG tetap 2 word uint32 dan tidak pernah nol[33m 9631[2mms[22m[39m
+     [33m[2m✓[22m[39m nextInt inklusif dan menghormati batas[33m 833[2mms[22m[39m
+ [32m✓[39m tests/engine/save.test.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 7806[2mms[22m[39m
+   [32m✓[39m Save/Load & Validator (SYS-13) [2m(13)[22m
+     [33m[2m✓[22m[39m roundtrip serialize → checksum → deserialize mempertahankan state & rng identik[33m 3974[2mms[22m[39m
+     [33m[2m✓[22m[39m save dengan checksum korup ditolak DAN tidak dihapus otomatis (record dikembalikan)[33m 3097[2mms[22m[39m
+ [32m✓[39m tests/engine/time.test.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 1745[2mms[22m[39m
+   [32m✓[39m U-06 Waktu & Kalender [2m(7)[22m
+     [33m[2m✓[22m[39m isMonthClose tepat sekali saat totalTick % 432_000 === 0 && totalTick > 0[33m 770[2mms[22m[39m
+     [33m[2m✓[22m[39m isNewDay dan isAutosaveDue sesuai definisi[33m 468[2mms[22m[39m
+ [32m✓[39m tests/engine/worker-protocol.test.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 2284[2mms[22m[39m
+   [32m✓[39m Protokol Worker & loop simulasi [2m(14)[22m
+     [33m[2m✓[22m[39m init memulai simulasi, membalas commandResult, dan mengirim snapshot awal[33m 641[2mms[22m[39m
+     [33m[2m✓[22m[39m saat pause akumulator & tick tidak maju; snapshot hanya dikirim saat state berubah[33m 347[2mms[22m[39m
+     [33m[2m✓[22m[39m updateSandboxOptions diterapkan lewat engine (unlimitedMoney → cash = customCash)[33m 633[2mms[22m[39m
+     [33m[2m✓[22m[39m buildTrackChain saat paused langsung diproses tanpa memajukan tick[33m 406[2mms[22m[39m
+ [32m✓[39m tests/ui/phase2-ui-helpers.test.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 1167[2mms[22m[39m
+   [32m✓[39m extractRegionGeo [2m(2)[22m
+     [33m[2m✓[22m[39m mengambil cincin luar land/water/urban dan mengabaikan layer lain[33m 637[2mms[22m[39m
+   [32m✓[39m pickNetworkEntity [2m(2)[22m
+     [33m[2m✓[22m[39m memilih fitur jaringan teratas yang punya id string[33m 486[2mms[22m[39m
+ [32m✓[39m tests/ui/track-confirm.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 97[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m9 passed[39m[22m[90m (9)[39m
+[2m      Tests [22m [1m[32m122 passed[39m[22m[90m (122)[39m
+[2m   Start at [22m 17:13:17
+[2m   Duration [22m 274.23s[2m (tests 73%, import 17%, transform 9%, worker 1%)[22m
+
+[2m    Isolate [22m [33m9 workers spawned[39m[2m · ~14.67s startup each (spawn + environment, per file)[22m
+[2m            [22m [2mat least ~117.33s faster with [22m[33misolate: false[39m[2m — reuses workers across files instead of one per file[22m
+

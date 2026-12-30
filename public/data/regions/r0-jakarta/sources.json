@@ -1,0 +1,72 @@
+{
+  "regionId": "R0",
+  "dataStatus": "placeholder-until-build",
+  "sources": [
+    {
+      "id": "placeholder-r0-synthetic",
+      "nama": "Data placeholder sintetis Jabodetabek (generate-placeholder.ts)",
+      "versi": "0.1.0-placeholder",
+      "url": "https://localhost/data/regions/r0-jakarta/",
+      "lisensi": "Sintetis — bukan data geografis nyata; hanya untuk pengujian lokal",
+      "teksAtribusi": "PETA PLACEHOLDER SINTETIS — bukan data OSM/GHS-POP/DEM nyata",
+      "cakupan": "Jabodetabek (R0): DKI Jakarta, Bekasi, Depok, Tangerang, Tangerang Selatan, Bogor",
+      "formatAsli": "GeoJSON + JSON (dihasilkan prosedural)",
+      "perubahan": "Dibuat oleh workers-build/generate-placeholder.ts; deterministik seed 0x4e545230",
+      "tanggalUnduh": "2026-12-20",
+      "peran": "aktif",
+      "catatan": "Build ini TIDAK memuat data OSM, GHS-POP, atau DEM. Atribusi di bawah berlaku untuk build data nyata (npm run data:prepare)."
+    },
+    {
+      "id": "osm-geofabrik",
+      "nama": "OpenStreetMap (ekstrak Geofabrik Indonesia)",
+      "versi": "snapshot lokal saat unduh",
+      "url": "https://download.geofabrik.de/asia/indonesia.html",
+      "lisensi": "ODbL 1.0",
+      "teksAtribusi": "© Kontributor OpenStreetMap, tersedia di bawah lisensi Open Database License (ODbL) 1.0",
+      "cakupan": "Indonesia (7 layer peta dasar: land, water, green, urban, roads, admin, rail_existing)",
+      "formatAsli": "OSM PBF",
+      "perubahan": "Diekstrak, disederhanakan Douglas-Peucker ±20–50 m, dikonversi ke PMTiles/GeoJSON",
+      "tanggalUnduh": "belum diunduh (build placeholder)",
+      "peran": "referensi"
+    },
+    {
+      "id": "ghs-pop-r2023a",
+      "nama": "GHS-POP R2023A (Global Human Settlement Population)",
+      "versi": "R2023A, epoch 2020",
+      "url": "https://human-settlement.emergency.copernicus.eu/ghs_pop2023.php",
+      "lisensi": "CC BY 4.0",
+      "teksAtribusi": "GHS-POP R2023A © European Commission, Joint Research Centre — CC BY 4.0",
+      "cakupan": "Populasi per sel grid, diagregasi ke zona ±500 m",
+      "formatAsli": "GeoTIFF",
+      "perubahan": "Diagregasi ke zona grid ±500 m (populasi, bobot kerja/sekolah/ritel)",
+      "tanggalUnduh": "belum diunduh (build placeholder)",
+      "peran": "referensi"
+    },
+    {
+      "id": "copernicus-dem-glo30",
+      "nama": "Copernicus DEM GLO-30 Public",
+      "versi": "GLO-30 Public",
+      "url": "https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM",
+      "lisensi": "Copernicus DEM GLO-30 Public (atribusi Copernicus)",
+      "teksAtribusi": "Copernicus DEM GLO-30 Public © DLR e.V. / Airbus, dikelola oleh ESA",
+      "cakupan": "Elevasi medan Indonesia, sampel tiap ±200 m; klasifikasi kelas medan",
+      "formatAsli": "GeoTIFF (COG)",
+      "perubahan": "Disampel tiap ±200 m; kelas medan memakai TERRAIN_ELEVATION_THRESHOLDS",
+      "tanggalUnduh": "belum diunduh (build placeholder)",
+      "peran": "referensi"
+    },
+    {
+      "id": "srtm-nasa",
+      "nama": "NASA SRTM (cadangan DEM)",
+      "versi": "SRTM GL1 v3",
+      "url": "https://www.earthdata.nasa.gov/data/instruments/srtm",
+      "lisensi": "CC0 1.0 (domain publik NASA)",
+      "teksAtribusi": "SRTM © NASA — CC0 1.0 (cadangan Copernicus DEM GLO-30)",
+      "cakupan": "Elevasi medan cadangan bila Copernicus DEM tidak tersedia",
+      "formatAsli": "GeoTIFF",
+      "perubahan": "Disampel tiap ±200 m; kelas medan memakai TERRAIN_ELEVATION_THRESHOLDS",
+      "tanggalUnduh": "belum diunduh (build placeholder)",
+      "peran": "referensi"
+    }
+  ]
+}

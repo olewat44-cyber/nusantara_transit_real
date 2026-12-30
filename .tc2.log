@@ -1,0 +1,16 @@
+
+> nusantara-transit@0.1.0-phase1 typecheck
+> node node_modules/typescript/bin/tsc --noEmit
+
+src/app/App.tsx(367,11): error TS6133: 'lastWp' is declared but its value is never read.
+src/app/App.tsx(729,27): error TS2339: Property 'project' does not exist on type 'MapController'.
+src/app/App.tsx(747,52): error TS2769: No overload matches this call.
+  Overload 1 of 4, '(type: keyof MapEventType, listener: (ev: (ErrorEvent | MapSourceDataEvent | MapLibreEvent<unknown> | MapStyleLoadEvent | ... 10 more ... | MapProjectionEvent) & Object) => void): Subscription', gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'keyof MapEventType'.
+  Overload 2 of 4, '(type: keyof MapEventType, listener: Listener<Event$1<string>>): Subscription', gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'keyof MapEventType'.
+src/app/App.tsx(749,55): error TS2769: No overload matches this call.
+  Overload 1 of 4, '(type: keyof MapEventType, listener: (ev: (ErrorEvent | MapSourceDataEvent | MapLibreEvent<unknown> | MapStyleLoadEvent | ... 10 more ... | MapProjectionEvent) & Object) => void): Map$1', gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'keyof MapEventType'.
+  Overload 2 of 4, '(type: keyof MapEventType, listener: Listener<Event$1<string>>): Map$1', gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'keyof MapEventType'.

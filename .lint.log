@@ -1,0 +1,9 @@
+
+E:\koding\nusantara_explorer_web\src\ui\screens\ConstructionMenu.tsx
+  34:1  error  '../../store/useGameStore' import is restricted from being used by a pattern. ui/** tidak boleh mengimpor render/worker/storage/store; engine hanya balance (label) & types  no-restricted-imports
+
+E:\koding\nusantara_explorer_web\src\ui\screens\MapHud.tsx
+  14:1  error  '../../store/useGameStore' import is restricted from being used by a pattern. ui/** tidak boleh mengimpor render/worker/storage/store; engine hanya balance (label) & types  no-restricted-imports
+
+✖ 2 problems (2 errors, 0 warnings)
+

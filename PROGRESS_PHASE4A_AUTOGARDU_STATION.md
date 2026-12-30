@@ -1,0 +1,22 @@
+# PROGRESS GARDU OTOMATIS & STASIUN DI JALUR EKSISTING
+Last updated: 2026-12-26 (GS-0…GS-6 selesai; Tahap 4A DONE)
+SchemaVersion: 5 (tidak berubah)
+
+| Milestone | Status | Ringkasan / File Utama | Verifikasi |
+|---|---|---|---|
+| GS-0 | DONE | Audit repo & baseline: `splitForGardu.ts`, `electrification/`, `stations/`, `commands.ts`, `corridor.ts`, UI & peta; baseline `typecheck` 0 error, `lint` 0 error, `test` 380/380, `build` exit 0 (10,54 dtk) | Baseline hijau |
+| GS-1 | DONE | Shared splitter `src/engine/network/splitSegment.ts` (`splitSegmentAt`/`applySegmentSplit`, gap 0, warisi `tracks`/`structure`/`curveRadiusM`/`builtAtTick`/`status`/`electrification`, konservasi `buildCost` & `segLaa.buildCost`, sensor/fault/switches, bump versi + `recomputeLaaPower` + `ensureSignalingFresh`); `src/engine/network/ids.ts`; `src/engine/electrification/autoGardu.ts` (`planAutoGarduForSegments`, `computeInstallLaaQuote`, cakupan virtual Dijkstra); refactor `splitForGardu.ts`; `balance.ts` (`MIN_STATION_SPLIT_MARGIN_M = 350`, `AUTO_GARDU_MIN_DISTANCE_M = 100`) | Tes terfilter 44/44 lulus |
+| GS-2 | DONE | `autoPlaceGardu?: boolean` di `BuildLaaCommand` default engine `false`; `GameController.buildLaa(..., autoPlaceGardu = true)` & `App.handleBuildLaa` kirim field eksplisit; `handleBuildLaa`: split dulu → LAA per pecahan (biaya proporsional, `estimateLaa(fragment)`) → gardu otomatis; satu debit `quote.totalCost`; toggle "Buat gardu otomatis" default ON di `ElectrificationPanel`, `TrackInspectorPanel`, `ContextPanel`; cermin UI `electrificationUi.ts` (`planAutoGarduForSegmentsUi`, `computeInstallLaaQuoteUi`, `autoGarduPreviewTextUi`, `autoGarduPlacementTextUi`); string `strings.id.ts` | `typecheck` 0 error, `lint` 0 error |
+| GS-3 | DONE | `BuildStationCommand.splitSegmentId/alongM`; `handleBuildStation` validasi sisip (segmen ada/aktif/bukan upgrade/LAA constructing atau proyek LAA berjalan, tidak dipakai `testProbes` non-arrived atau `routes` aktif, margin `MIN_STATION_SPLIT_MARGIN_M` dari ujung, `validateStationPlacement` di titik proyeksi, tolak depo `< DEPOT_MIN_DISTANCE_M`), alokasi ID lalu `applySegmentSplit` (`nodeKind:'station'`), `recomputeSegmentConnectivity`, debit sekali, proyek stasiun queued; `GameController.buildStation(..., insert)` | Terverifikasi GS-5.6–5.8 |
+| GS-4 | DONE | `MapSnapInfo.kind` + `'segment'` & `alongM?`; `MapController.setStationInsertSnapEnabled` (hanya alat stasiun); snap titik prioritas lalu proyeksi segmen aktif radius 16 px; `NetworkMapData.stationInsertPreview` → ghost garis segmen (`kind:'station-insert'`) + titik snap (`snapKind:'segment'`); `App.tsx` state `stationInsertSnap`, teruskan `insert` ke `buildStation`, reset di luar alat stasiun; cache key `networkKeyOf` menyertakan `stationInsertPreview` | `typecheck` 0 error, `lint` 0 error |
+| GS-5 | DONE | `tests/engine/auto-gardu-and-station-split.test.ts` (12 skenario): LAA auto ≤12 km node; cakupan tetangga 0 gardu; >12 km split 1 gardu + konservasi biaya/LAA; default `false`; price-mismatch; sisip stasiun double track 10 km @40% (4+6 km, 2 jalur, LAA berdaya, blok `auto-block-350`, topologi, koridor terpisah); single track; penolakan non-aktif/upgrade/margin/LAA/probe/depo/air; roundtrip save v5; geometri lurus & 105°; paritas cermin UI + teks pratinjau; PRICE_MISMATCH 0 & drift > Rp1 ditolak | 12/12 lulus + regresi terfilter 13 file 161/161 lulus |
+| GS-6 | DONE | Gerbang verifikasi akhir: `typecheck` 0 error, `lint` 0 error, `test` 392/392 (41 file), `build` exit 0 (`dist/assets/index-B6g-R1Bf.js` 1.719,26 kB), preview `http://127.0.0.1:4173/` HTTP 200 + aset `assets/index-B6g-R1Bf.js` HTTP 200 (1.719.269 byte) | Semua gerbang hijau |
+
+## Next Action (Untuk Agent Penerus)
+Tahap 4A selesai dan terverifikasi penuh. Berhenti di sini; jangan memulai Tahap 4B tanpa persetujuan eksplisit pengguna. `schemaVersion` tetap `5`; jalankan ulang `npm run typecheck && npm run lint && npm test && npm run build` sebelum rilis berikutnya.
+
+## Known Issues / Deviations
+- Default level-engine `autoPlaceGardu` = `false` (kompatibilitas tes lama & API), sedangkan seluruh UI mengirim `true` dengan toggle default ON.
+- `MIN_STATION_SPLIT_MARGIN_M = 350` diberi label `[PROPOSED]`.
+- Blok otomatis 350 m: sisa < 100 m digabung ke blok sebelumnya (`AUTO_BLOCK_MIN_TAIL_M`), sehingga blok terakhir bisa ≤ 450 m (perilaku engine yang sudah ada).
+- Tahap 4B ditahan menunggu persetujuan eksplisit pengguna.
