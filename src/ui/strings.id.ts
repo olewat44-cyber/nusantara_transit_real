@@ -1039,6 +1039,7 @@ export const STR = {
   svcPhaseCoupling: 'Menggandeng gerbong',
   svcPhaseDwelling: 'Berhenti di stasiun',
   svcPhaseTurning: 'Putar balik',
+  svcPhaseRunning: 'Berjalan',
   svcFocusTrain: 'Fokus Kereta',
   svcShowRoute: 'Lihat Rute',
   svcRecall: 'Tarik ke Depo',
@@ -1085,6 +1086,9 @@ export const STR = {
   svcNameEdit: 'Ubah Nama',
   svcSaveName: 'Simpan',
   svcCoachesShort: 'gerbong',
+  svcPhaseShuntingPull: 'Langsir keluar jalur',
+  svcPhaseShuntingReverse: 'Langsir balik arah',
+  svcPhaseShuntingApproach: 'Langsir mendekati gerbong',
   svcAspectHijau: 'Hijau',
   svcAspectKuning: 'Kuning',
   svcAspectMerah: 'Merah',
@@ -1119,3 +1123,36 @@ export const STR = {
 } as const;
 
 export type StringKey = keyof typeof STR;
+
+/**
+ * Label fase dinas dalam Bahasa Indonesia (4B3-FIX5) — dipakai kartu kereta & panel layanan
+ * agar tidak pernah menampilkan key mentah seperti `hauling_out`.
+ */
+export function servicePhaseLabel(phase: string | null | undefined): string {
+  switch (phase) {
+    case 'waiting_loco':
+      return STR.svcStatusWaiting;
+    case 'fetching_coaches':
+      return STR.svcStatusFetching;
+    case 'returning_to_depot':
+      return STR.svcStatusReturning;
+    case 'coupling':
+      return STR.svcPhaseCoupling;
+    case 'hauling_out':
+      return STR.svcPhaseHauling;
+    case 'dwelling':
+      return STR.svcPhaseDwelling;
+    case 'turning_around':
+      return STR.svcPhaseTurning;
+    case 'running':
+      return STR.svcPhaseRunning;
+    case 'shunting_pull_out':
+      return STR.svcPhaseShuntingPull;
+    case 'shunting_reverse':
+      return STR.svcPhaseShuntingReverse;
+    case 'shunting_approach':
+      return STR.svcPhaseShuntingApproach;
+    default:
+      return STR.svcStatusRunning;
+  }
+}

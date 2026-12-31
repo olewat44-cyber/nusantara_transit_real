@@ -298,9 +298,10 @@ describe('P3B-2 Pembentuk blok 350 m & topologi sinyal', () => {
     const exitFwd = sig.signals.find((s) => s.id === 'sig-exit-st-1-fwd');
     expect(exitFwd?.kind).toBe('exit');
     expect(exitFwd?.blockId).toBe('blk-seg-2-fwd-0');
-    // Next sinyal exit = sinyal blok B2 (blok kedua setelah stasiun).
-    expect(exitFwd?.nextBlockIds).toEqual(['blk-seg-2-fwd-1']);
-    expect(exitFwd?.nextSignalIds).toEqual(['sig-blk-seg-2-fwd-1']);
+    // 4B3-FIX5: tiang Sinyal keluar berdiri di UJUNG PERON → blok yang dijaga adalah blok
+    // PERTAMA SETELAH peron (blok 1), bukan blok 0 yang bertumpang-tindih dengan blok
+    // peron. (Tanpa ini Sinyal keluar/langsung ikut merah begitu kepala melewati Sinyal masuk.)
+    expect(exitFwd?.governedBlockIds).toEqual(['blk-seg-2-fwd-1']);
 
     const throughFwd = sig.signals.find((s) => s.id === 'sig-through-st-1-fwd');
     expect(throughFwd?.kind).toBe('through');

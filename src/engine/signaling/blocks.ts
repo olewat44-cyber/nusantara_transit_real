@@ -686,15 +686,26 @@ function buildStructure(state: GameState, previous: SignalingState): StructuralR
       const throughSignalId = hasThrough ? `sig-through-${st.id}-${lane}` : null;
       const outgoing = segmentOutgoing(st.nodeId, lane);
       const first = outgoing[0] ?? null;
-      const b2 = first ? blockDrafts.get(first.blockId)?.nextFwd[0] ?? null : null;
       const makeStationExitSignal = (id: string, kind: SignalKind, label: string): void => {
         const draft = signalDrafts.get(id);
         if (!draft) return;
         draft.kind = kind;
         draft.blockId = first ? first.blockId : null;
-        draft.governedBlockIds = first ? [first.blockId] : [];
-        draft.nextSignalIds = b2 ? [b2.signalId] : [];
-        draft.nextBlockIds = b2 ? [b2.blockId] : [];
+        // 4B3-FIX5: tiang Sinyal keluar / Sinyal langsung berdiri di UJUNG PERON
+        // (`offsetM = STATION_LOOP_BLOCK_LENGTH_M`). Blok yang dijaganya adalah blok
+        // PERTAMA SETELAH peron — bukan blok 0 segmen keluar yang bertumpang-tindih dengan
+        // blok peron. Tanpa ini Sinyal keluar/langsung ikut merah begitu kepala kereta
+        // melewati Sinyal masuk (= masih berdiri di peron), padahal blok depannya kosong.
+        const firstBlock = first ? blockDrafts.get(first.blockId) : undefined;
+        const afterPlatform =
+          firstBlock && firstBlock.kind === 'segment'
+            ? blockDrafts.get(`blk-${firstBlock.segmentId}-${firstBlock.lane}-${firstBlock.index + 1}`)
+            : undefined;
+        const governed = afterPlatform ?? firstBlock;
+        draft.governedBlockIds = governed ? [governed.id] : [];
+        const nextAfterGoverned = governed?.nextFwd[0] ?? null;
+        draft.nextSignalIds = nextAfterGoverned ? [nextAfterGoverned.signalId] : [];
+        draft.nextBlockIds = nextAfterGoverned ? [nextAfterGoverned.blockId] : [];
         draft.speedLimitKmh = corridorSpeed;
         draft.label = label;
       };

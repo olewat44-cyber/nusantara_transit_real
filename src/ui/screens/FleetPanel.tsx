@@ -35,7 +35,7 @@ import type { GameState, FleetUnit } from '../../engine/types';
 import { Button } from '../components/Button';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { formatNumber, formatRemainingDuration, formatRupiah } from '../format';
-import { STR } from '../strings.id';
+import { STR, servicePhaseLabel } from '../strings.id';
 
 export interface ServiceDraftKrl {
   readonly depotId: string;
@@ -1158,22 +1158,8 @@ export function FleetPanel({
                                     : run.krlUnitId
                                       ? state.fleet.units[run.krlUnitId]
                                       : null;
-                                  const phaseLabel =
-                                    run.phase === 'waiting_loco'
-                                      ? STR.svcStatusWaiting
-                                      : run.phase === 'fetching_coaches'
-                                        ? STR.svcStatusFetching
-                                        : run.phase === 'returning_to_depot'
-                                          ? STR.svcStatusReturning
-                                          : run.phase === 'coupling'
-                                            ? STR.svcPhaseCoupling
-                                            : run.phase === 'hauling_out'
-                                              ? STR.svcPhaseHauling
-                                              : run.phase === 'dwelling'
-                                                ? STR.svcPhaseDwelling
-                                                : run.phase === 'turning_around'
-                                                  ? STR.svcPhaseTurning
-                                                  : STR.svcStatusRunning;
+                                  // 4B3-FIX5: satu sumber label fase (Bahasa Indonesia) untuk kartu & panel.
+                                  const phaseLabel = servicePhaseLabel(run.phase);
                                   return (
                                     <li key={run.id} className="nt-entity-card" data-testid={`svc-run-${run.id}`}>
                                       <div className="nt-entity-card__head">

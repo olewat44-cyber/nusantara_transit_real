@@ -1005,10 +1005,24 @@ function stepRunMotion(
     (next.directionArc === 1 && newArc >= next.pathLengthM - 1.2) ||
     (next.directionArc === -1 && newArc <= 1.2);
 
+  // 4B3-FIX5: `hauling_out` hanya selama rangkaian masih keluar dari leher depo. Begitu
+  // EKOR gerbong terakhir melewati segmen leher depo, fase menjadi `running` — kereta sudah
+  // berjalan normal di jalur utama menuju stasiun awal (dulu tertahan `hauling_out` sampai
+  // tiba di stasiun, sehingga kartu menampilkan "hauling_out" sepanjang perjalanan).
+  let phaseAfterMove: ServiceRun['phase'] = next.phase;
+  if (next.phase === 'hauling_out' && next.pathKind === 'to_origin') {
+    const throatArc = depotThroatArcM(state, next);
+    if (throatArc !== null) {
+      const tailArc = newArc - runTrainLengthM(state, next);
+      if (tailArc >= throatArc) phaseAfterMove = 'running';
+    }
+  }
+
   // 3 desimal: dt sub-tick kecil (mis. trace 0,25 s) tidak boleh membulatkan akselerasi ke 0.
   const speedKmh = Math.round(newMps * 3.6 * 1000) / 1000;
   const updated: ServiceRun = {
     ...next,
+    phase: phaseAfterMove,
     pathArcM: newArc,
     speedKmh,
     targetSpeedKmh: Math.round(desiredMps * 3.6),
@@ -1041,6 +1055,24 @@ function stepRunMotion(
   return updated;
 }
 
+/**
+ * Arc ujung jauh segmen leher depo pada path `to_origin` (batas keluar depo → jaringan).
+ * Dipakai untuk memindahkan fase `hauling_out` → `running` begitu ekor rangkaian lewat.
+ */
+function depotThroatArcM(state: GameState, run: ServiceRun): number | null {
+  const depot = run.coachDepotId ? state.depots.find((d) => d.id === run.coachDepotId) : undefined;
+  const nodeId = depot?.nodeId ?? null;
+  if (!nodeId) return null;
+  const segById = new Map(state.segments.map((seg) => [seg.id, seg]));
+  let throat: number | null = null;
+  for (const step of run.pathSegments) {
+    const seg = segById.get(step.segmentId);
+    if (!seg) continue;
+    if (seg.fromNodeId === nodeId || seg.toNodeId === nodeId) throat = step.endArcM;
+  }
+  return throat;
+}
+
 function routeIndexAt(segments: ReadonlyArray<ServiceRouteSegment>, arcM: number): number {
   for (let i = 0; i < segments.length; i += 1) {
     const step = segments[i];
@@ -1068,7 +1100,9 @@ function handlePathEnd(
       currentSegmentId: null,
     };
   }
-  if (run.phase === 'hauling_out') {
+  // 4B3-FIX5: `hauling_out` bisa sudah berubah menjadi `running` saat ekor keluar depo —
+  // keduanya berbagi path `to_origin` yang berakhir di stasiun awal.
+  if (run.phase === 'hauling_out' || (run.phase === 'running' && run.pathKind === 'to_origin')) {
     const originStationId = line?.stopStationIds[0] ?? null;
     if (!line || !originStationId) return run;
     const path = buildServicePath(state, line);

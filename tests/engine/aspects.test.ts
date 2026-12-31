@@ -281,8 +281,9 @@ describe('P3B-3 Aspek sinyal murni & kaskade 350 m', () => {
     // Semua bebas → entry hijau.
     expect(computeSignalAspect(state, 'sig-entry-st-1-fwd')).toBe('green');
 
-    // Blok keluar pertama (dilindungi exit & through) terisi → exit/langsung merah → entry kuning.
-    const occupiedOut = withProbes(state, [probeOn('blk-seg-b-fwd-0')]);
+    // 4B3-FIX5: tiang Sinyal keluar berdiri di ujung peron → yang dijaga adalah blok PERTAMA
+    // SETELAH peron (blok 1 seg-b). Blok 0 (0–350 m) adalah badan peron itu sendiri.
+    const occupiedOut = withProbes(state, [probeOn('blk-seg-b-fwd-1')]);
     expect(computeSignalAspect(occupiedOut, 'sig-exit-st-1-fwd')).toBe('red');
     expect(computeSignalAspect(occupiedOut, 'sig-through-st-1-fwd')).toBe('red');
     const entryYellow = evaluateSignalAspect(occupiedOut, 'sig-entry-st-1-fwd');

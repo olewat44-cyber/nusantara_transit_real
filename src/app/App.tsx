@@ -59,7 +59,7 @@ import { SettingsPanel } from '../ui/screens/SettingsPanel';
 import { FleetPanel } from '../ui/screens/FleetPanel';
 import { StationManagement } from '../ui/screens/StationManagement';
 import { TrackInspectorPanel } from '../ui/screens/TrackInspectorPanel';
-import { STR } from '../ui/strings.id';
+import { STR, servicePhaseLabel } from '../ui/strings.id';
 import { GameController } from './GameController';
 import { ErrorBoundary } from './ErrorBoundary';
 import { computeDraftAnchorPosition, shouldShowTrackConfirm } from './trackConfirm';
@@ -1951,9 +1951,7 @@ export function App(): React.JSX.Element {
                         </button>
                       </header>
                       <div className="nt-side-panel__section">
-                        <p className="nt-entity-card__meta" data-testid="train-info-number">
-                          {trainInfo.label}
-                        </p>
+                        {/* 4B3-FIX5: judul di header sudah memuat `label` — tidak diulang di sini. */}
                         <p className="nt-field__hint" data-testid="train-info-number-meaning">
                           {fleetNumberDescription(trainInfo.label)}
                         </p>
@@ -1990,7 +1988,7 @@ export function App(): React.JSX.Element {
                               </p>
                             ) : null}
                             <p className="nt-entity-card__meta" data-testid="train-info-phase">
-                              {trainInfo.servicePhase ?? ''}
+                              {servicePhaseLabel(trainInfo.servicePhase)}
                             </p>
                             <p className="nt-entity-card__meta" data-testid="train-info-speed">
                               {String(Math.round(trainInfo.serviceSpeedKmh ?? 0))}
