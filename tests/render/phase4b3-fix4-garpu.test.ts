@@ -19,7 +19,9 @@ import { stepServicesTick } from '../../src/engine/services/runtime';
 import { buildFleetSnapshot, buildSignalingSnapshot } from '../../src/engine/snapshot';
 import { runTrainLengthM } from '../../src/engine/signaling/aspects';
 import { MapController } from '../../src/render/map/mapController';
+import { offsetPolyline } from '../../src/render/trains/servicePath';
 import {
+  DETAIL_LANE_HALF_SPACING_M,
   M_PER_DEG_LAT,
   metersPerDegLon,
   type buildDetailScene,
@@ -309,7 +311,18 @@ function isRailChord(
     if (sg.centerRail) chains.push(sg.centerRail);
   }
   for (const sg of state.segments) {
-    if (sg.geometry) chains.push(sg.geometry);
+    if (!sg.geometry) continue;
+    chains.push(sg.geometry);
+    if (sg.tracks === 2) {
+      // Rel lajur jalur ganda digambar 24 m kiri/kanan as segmen (sama dengan jendela
+      // detail stasiun). Chord yang menempel lajur nyata itu BUKAN lompatan antar-rel.
+      const base = sg.geometry.map((p) => [p.lng, p.lat] as LngLat);
+      for (const side of ['left', 'right'] as const) {
+        chains.push(
+          offsetPolyline(base, DETAIL_LANE_HALF_SPACING_M, side).map(([lng, lat]) => ({ lng, lat })),
+        );
+      }
+    }
   }
   for (const chain of chains) {
     for (let i = 1; i < chain.length; i += 1) {

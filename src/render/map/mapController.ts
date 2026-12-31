@@ -1701,33 +1701,50 @@ export class MapController {
     };
     for (const step of steps) {
       const dir = reverse ? (step.dir === 'fwd' ? 'bwd' : 'fwd') : step.dir;
+      // 4B3-FIX4: lajur FISIK yang dipakai satu langkah = lajur arah asli langkah itu.
+      // Saat rangkaian balik arah di ujung rute ia berdiri di rel yang sama dengan saat
+      // datang (bukan pindah ke lajur ±48 m) → 0 lompatan lateral saat `turning_around`.
+      const laneDir = step.dir;
       const seg = segById.get(step.segmentId);
       const sceneSeg = scene?.segments.find((sg) => sg.segmentId === step.segmentId);
+      const engineStartArc = reverse ? step.endArcM : step.startArcM;
+      const engineEndArc = reverse ? step.startArcM : step.endArcM;
+      const engineSpanM = Math.abs(engineEndArc - engineStartArc);
       let pts: LngLat[] | null = null;
       if (sceneSeg) {
-        const lane = sceneSeg.laneRails.find((lr) => lr.lane === dir);
+        const lane = sceneSeg.laneRails.find((lr) => lr.lane === laneDir);
+        // 4B3-FIX4: rel detail hanya mencakup JENDELA sekitar stasiun — untuk langkah panjang
+        // rel itu terpotong, lalu jembatan lurus pengganti menambah ratusan meter sehingga
+        // rasio render/engine melonjak ~1,7× (kereta tampak melesat/melompat di garpu).
+        // Pakai rel detail hanya bila panjangnya sepadan dengan rentang langkah engine.
+        const usable = (candidate: ReadonlyArray<LngLat>): boolean => {
+          if (candidate.length < 2) return false;
+          if (engineSpanM <= 1e-6) return true;
+          return polylineLenM(candidate) >= engineSpanM * 0.6;
+        };
         if (lane && lane.points.length >= 2) {
           // 4B3-FIX4: laneRail selalu tersimpan dari fromNode→toNode; saat arah jelajah bwd
           // (termasuk rangkaian balik arah) urutannya WAJIB dibalik agar tidak melompat.
           const base = lane.points.map((c) => [c.lng, c.lat] as LngLat);
-          pts = dir === 'bwd' ? base.reverse() : base;
-        } else if (sceneSeg.centerRail && sceneSeg.centerRail.length >= 2) {
+          const candidate = dir === 'bwd' ? [...base].reverse() : base;
+          if (usable(candidate)) pts = candidate;
+        }
+        if (!pts && sceneSeg.centerRail && sceneSeg.centerRail.length >= 2) {
           const base = sceneSeg.centerRail.map((c) => [c.lng, c.lat] as LngLat);
-          pts = dir === 'bwd' ? [...base].reverse() : base;
+          const candidate = dir === 'bwd' ? [...base].reverse() : base;
+          if (usable(candidate)) pts = candidate;
         }
       }
       if (!pts) {
         const built = buildServiceTrackPath(
           segById,
-          [{ ...step, dir }],
+          [{ ...step, dir: laneDir }],
           false,
           runningHand,
         );
-        pts = built.path;
+        pts = dir === laneDir ? built.path : [...built.path].reverse();
       }
       if (pts.length < 2) continue;
-      const engineStartArc = reverse ? step.endArcM : step.startArcM;
-      const engineEndArc = reverse ? step.startArcM : step.endArcM;
       let renderStartArc = outLenM;
       if (out.length === 0) {
         // 4B3-FIX4: rel stasiun di sisi belakang kepala kereta agar rangkaian tidak lenyap
