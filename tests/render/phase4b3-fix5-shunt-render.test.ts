@@ -151,7 +151,7 @@ describe('4B3-FIX4 — 1. kecepatan NYATA pose render langsir (meter, trainDtSec
         // batasnya adalah BATAS BAWAH (ekor loko tidak boleh masuk badan gerbong).
         const locoRear = pose.headArcM - SHUNT_YARD.locoLengthM;
         const coachNearArcM = SHUNT_YARD.trackLenM - pose.coachNearFromThroatM;
-        expect(locoRear).toBeGreaterThanOrEqual(coachNearArcM - 0.5);
+        expect(locoRear).toBeGreaterThanOrEqual(coachNearArcM + SHUNT_COUPLER_GAP_M - 0.5);
       }
       prevPoseHead = pose.headArcM;
       prevPhase = after.phase;
