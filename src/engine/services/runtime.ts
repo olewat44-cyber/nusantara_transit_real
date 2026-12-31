@@ -1011,10 +1011,19 @@ function stepRunMotion(
   // tiba di stasiun, sehingga kartu menampilkan "hauling_out" sepanjang perjalanan).
   let phaseAfterMove: ServiceRun['phase'] = next.phase;
   if (next.phase === 'hauling_out' && next.pathKind === 'to_origin') {
-    const throatArc = depotThroatArcM(state, next);
+    // 4B3-FIX6: bila node depo tidak ada di path (depo tanpa nodeId / rute lintas depo),
+    // pakai ujung langkah pertama sebagai batas keluar depo — jangan pernah membiarkan
+    // fase `hauling_out` terkunci selamanya (dulu kartu menulis "Keluar depo" 8 jam).
+    const firstStep = next.pathSegments[0];
+    const secondStep = next.pathSegments[1];
+    const throatArc = depotThroatArcM(state, next) ?? (firstStep ? firstStep.endArcM : null);
     if (throatArc !== null) {
-      const tailArc = newArc - runTrainLengthM(state, next);
-      if (tailArc >= throatArc) phaseAfterMove = 'running';
+      const lenM = runTrainLengthM(state, next);
+      const tailArc = newArc - lenM;
+      // Pengaman ganda: begitu kepala sudah masuk langkah ke-3 (jelas jauh di luar area
+      // depo), fase wajib sudah `running` walau ekor belum terhitung keluar.
+      const headWellOut = secondStep !== undefined && newArc >= secondStep.endArcM - 1e-6;
+      if (tailArc >= throatArc || headWellOut) phaseAfterMove = 'running';
     }
   }
 

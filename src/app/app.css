@@ -2849,7 +2849,9 @@ body {
 
 .nt-train-info-card {
   /* Kartu info kereta: flex child normal di kolom kanan (pola sama dengan inspektor rel/depo). */
-  position: static;
+  position: relative;
+  /* 4B3-FIX6: di atas footer atribusi peta agar baris tombol tidak tertutup di layar HP landscape. */
+  z-index: 30;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -2860,7 +2862,7 @@ body {
   overflow-x: hidden;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 11px 12px;
+  padding: 11px 12px calc(11px + 34px);
   border-radius: var(--nt-radius);
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid var(--nt-line);
