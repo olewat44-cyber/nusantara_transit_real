@@ -14,7 +14,7 @@ Branch: main
 | F4-5 | DONE | (baseline) | Ikuti kamera: `src/store/useGameStore.ts` `followTrainId` (UI-only, bukan save), `mapController.followCurrentConsist`, drag manual (`originalEvent`) melepas, tombol `Ikuti Kamera`/`Mengikuti (Lepas)` di `TrainInfoCard` | `tests/render/phase4b3-fix4-sync.test.ts` (follow 10 frame, zoom/pitch/bearing tetap) PASS |
 | F4-6 | DONE | (baseline) | Sinkron kotak↔label 2D Dekat: `src/render/trains/train2dLayers.ts` `TrainCloseCanvasOverlay` (1 kanvas 2D sinkron via `map.project()` per rAF, DOM label dikosongkan, hit-test poligon akurat); 2D Jauh tetap 1 layer `symbol`; 3D pakai anchor kepala sama | `tests/render/phase4b3-fix4-sync.test.ts` PASS (0 px drift antar frame) |
 | F4-7 | DONE | 82f3e7c | Tes regresi + gerbang verifikasi | `npm ci --dry-run` OK · `npm run typecheck` 0 error · `npm run lint` 0 error 0 warning · `npm test` **480/480 PASS (56 file)** · `npm run build` exit 0 (`dist/assets/index-Bs-RV4OE.js`) · preview `http://127.0.0.1:4173/` **HTTP 200** · `SAVE_SCHEMA_VERSION = 9` |
-| F4-8 | TODO | - | Final commit + push GitHub + tree bersih | lihat bagian Push di bawah |
+| F4-8 | DONE | 8fb139c | Final commit + push GitHub (`git push origin main` 5228904..8fb139c) | `git status` → *nothing to commit, working tree clean*; `HEAD == origin/main == 8fb139c` |
 
 ## Next Action (Untuk Agent Penerus)
 Tahap 4B3-FIX4 selesai & hijau. **JANGAN mulai Tahap 4B4** (fisika tanjakan/overheat/mogok, dispatch otomatis KRD_NR/KUJR/KIROW, penumpang, pendapatan tiket) tanpa persetujuan eksplisit pengguna. Sisa: push branch `main` ke `origin`.
