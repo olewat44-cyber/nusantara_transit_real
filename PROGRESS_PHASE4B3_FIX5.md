@@ -7,12 +7,12 @@ Branch: main
 | Milestone | Status | Commit Hash | Ringkasan / File Utama | Verifikasi |
 |---|---|---|---|---|
 | F5-0 | DONE | - | Audit `file:line` 4 poin & buat checkpoint | `git status` bersih, `package-lock.json` terlacak, `.gitignore` OK |
-| F5-1 | DONE | commit-5 | Diverifikasi programatik: stasiun 2 lajur fwd/bwd konsisten kanan (`corridorLaneGeometry` fwd = -24*handSign = `offsetPolyline(right)`), `Sinyal masuk` di sisi lajur yang sama, kereta berhenti DI PERON (jarak kepala ke koordinat stasiun < 60 m, sebelumnya bisa tertahan sebelum peron). Tes: `phase4b3-rootcause.test.ts` "4B3-FIX5: berhenti di peron st-b…" |
-| F5-2 | DONE | commit-5 | Uji jarak tegak lurus SETIAP titik lintasan rangkaian (radius 400 m dari stasiun, termasuk wesel & koridor) ke rel yang digambar < 0,4 m (0 pintasan diagonal). Rel koridor di luar jendela detail = geometri segmen ±24 m (konvensi sama dengan layer koridor). |
+| F5-1 | DONE | a268088 | Diverifikasi programatik: stasiun 2 lajur fwd/bwd konsisten kanan (`corridorLaneGeometry` fwd = -24*handSign = `offsetPolyline(right)`), `Sinyal masuk` di sisi lajur yang sama, kereta berhenti DI PERON (jarak kepala ke koordinat stasiun < 60 m, sebelumnya bisa tertahan sebelum peron). Tes: `phase4b3-rootcause.test.ts` "4B3-FIX5: berhenti di peron st-b…" |
+| F5-2 | DONE | a268088 | Uji jarak tegak lurus SETIAP titik lintasan rangkaian (radius 400 m dari stasiun, termasuk wesel & koridor) ke rel yang digambar < 0,4 m (0 pintasan diagonal). Rel koridor di luar jendela detail = geometri segmen ±24 m (konvensi sama dengan layer koridor). |
 | F5-3 | DONE | 4c9bddf | Sinyal keluar/langsung kini menjaga blok SETELAH peron (`blocks.ts` `makeStationExitSignal`) → tidak ikut merah saat kepala melewati Sinyal masuk; rantai red→yellow→green tetap per-lajur. Tes: `tests/render/phase4b3-fix5-signals.test.ts` 5/5 |
 | F5-4 | DONE | 4c9bddf | `runtime.ts` transisi `hauling_out → running` saat ekor lewat leher depo (`depotThroatArcM`), `handlePathEnd` menerima `running + to_origin`; label fase ID lewat `servicePhaseLabel()` di `strings.id.ts` (dipakai App.tsx + FleetPanel.tsx); judul ganda kartu dihapus. Tes: `tests/engine/phase4b3-fix5-haul.test.ts` 2/2 |
-| F5-5 | DONE | commit-5 | `npm ci --dry-run` exit 0 · `typecheck` 0 error · `lint` 0 error 0 warning · `npm test` **488/488 lulus (58 file)** · `npm run build` exit 0 (`dist/assets/index-B6v3NkKc.js`) · `SAVE_SCHEMA_VERSION = 9` |
-| F5-6 | TODO | - | Commit + push GitHub, tree bersih | - |
+| F5-5 | DONE | a268088 | `npm ci --dry-run` exit 0 · `typecheck` 0 error · `lint` 0 error 0 warning · `npm test` **488/488 lulus (58 file)** · `npm run build` exit 0 (`dist/assets/index-B6v3NkKc.js`) · `SAVE_SCHEMA_VERSION = 9` |
+| F5-6 | DONE | a268088 | Commit bertahap + `git push origin main` | `git status` bersih, `HEAD == origin/main` |
 
 ## Next Action (Untuk Agent Penerus)
 Mulai dari F5-1. Catatan audit awal ada di bagian "Audit Awal" di bawah.
