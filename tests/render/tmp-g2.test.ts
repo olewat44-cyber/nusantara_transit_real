@@ -478,7 +478,6 @@ describe('4B3-FIX4 — 2. garpu single→double 2/4/6 jalur, fwd+bwd, berhenti/l
                 }
               } else if (prevHead && prevDir === run.directionArc) {
                 const step = distLL(prevHead, cur);
-                if (step > maxStep && tick > 2700) { console.log('JMP', tick, run.directionArc, run.pathArcM.toFixed(1), 'step', step.toFixed(2), 'headArc', svc?.headArcM?.toFixed(1), 'dbg', JSON.stringify((globalThis as any).__dbgLast)); }
                 if (step > maxStep) {
                   maxStep = step;
                   maxStepInfo = `t${tick} arc=${run.pathArcM.toFixed(1)} dir=${run.directionArc} speed=${run.speedKmh.toFixed(1)} headArc=${svc?.headArcM.toFixed(1)}`;

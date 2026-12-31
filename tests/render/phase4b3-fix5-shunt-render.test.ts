@@ -118,7 +118,7 @@ describe('4B3-FIX4 — 1. kecepatan NYATA pose render langsir (meter, trainDtSec
     const speeds = new Map<string, number[]>();
     const steps = new Map<string, number[]>();
     let prevPoseHead: number | null = null;
-    let prevPhase = '';
+    let prevPhase: string;
     let coachNearArc = 0;
     let sawCoupling = false;
     let prevTask: ShuntingTask | null = null;
