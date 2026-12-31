@@ -23,6 +23,7 @@ import { MapController } from '../../src/render/map/mapController';
 import { SignalingOverlay, type SignalingOverlayLabels } from '../../src/render/map/signalingOverlay';
 import { M_PER_DEG_LAT, metersPerDegLon, type buildDetailScene } from '../../src/render/map/stationDetailGeometry';
 import { distancePointToPolylineM } from '../../src/render/trains/trainGeometry';
+import { offsetPolyline } from '../../src/render/trains/servicePath';
 import type { Command } from '../../src/engine/commands';
 import type { Coord, Depot, FleetUnit, GameState, Segment, Station, TrackNode } from '../../src/engine/types';
 import type { SignalingDetailData } from '../../src/render/map/signalingDetailLayers';
@@ -413,6 +414,98 @@ describe('4B3-FIX4 — akar masalah nyata (dispatch saat JEDA, garpu single→do
     expect(seenStationEntryRed.length).toBeGreaterThan(0);
     expect(seenFwdRedOrYellow.some((a) => a.includes('red') || a.includes('yellow'))).toBe(true);
     expect(wrongLaneOnly).toEqual([]);
+  }, 120_000);
+
+  it('4B3-FIX5: berhenti di peron st-b (bukan sebelum peron), kepala di lajur fwd, 0 pintasan diagonal', () => {
+    let state = buildScenario(2);
+    const setId = Object.keys(state.fleet.coachSets ?? {})[0]!;
+    state = runCmd(state, {
+      type: 'createAndDispatchKajj',
+      coachSetId: setId,
+      coachDepotId: 'dp-1',
+      stopStationIds: ['st-a', 'st-b'],
+    });
+    const ctl = makeController();
+    const stB = state.stations.find((s) => s.id === 'st-b')!.coord;
+    const entrySig = state.signaling.signals.find((s) => s.id === 'sig-entry-st-b-fwd');
+    let headDistToPlatform = Number.POSITIVE_INFINITY;
+    let maxOffRailM = 0;
+    let offRailInfo = '';
+    let reached = false;
+    for (let tick = 0; tick < 3000; tick += 1) {
+      state = stepServicesTick(state, 6).state;
+      state = stepShuntingTasks(state, 6).state;
+      sync(ctl, state);
+      const run = Object.values(state.services.activeRuns)[0];
+      if (!run) break;
+      const svc = ctl.trainConsists.find((c) => c.id.startsWith('service-'));
+      const cars = svc ? carsOf(ctl, svc.id) : [];
+      if (svc && cars.length > 0 && run.pathKind === 'service') {
+        // Setiap titik path rangkaian di sekitar st-b harus menempel rel yang DIGAMBAR
+        // (rel stasiun / lajur koridor) — bukan garis lurus pintas yang memotong peron.
+        const scene = ctl.detailScene;
+        const chains: LngLat[][] = [];
+        if (scene) {
+          for (const st of scene.stations) for (const rail of st.rails) chains.push(rail.points.map((p) => [p.lng, p.lat] as LngLat));
+          for (const sg of scene.segments) {
+            for (const lr of sg.laneRails) chains.push(lr.points.map((p) => [p.lng, p.lat] as LngLat));
+            if (sg.centerRail) chains.push(sg.centerRail.map((p) => [p.lng, p.lat] as LngLat));
+          }
+          // 4B3-FIX5: rel lajur koridor di luar jendela detail = geometri segmen yang digeser
+          // ±24 m (sama dengan yang digambar layer koridor) — itu rel nyata, bukan pintasan.
+          for (const sg of state.segments) {
+            if (!sg.geometry || sg.geometry.length < 2) continue;
+            const base = sg.geometry.map((p) => [p.lng, p.lat] as LngLat);
+            chains.push(base);
+            if (sg.tracks === 2) {
+              chains.push(offsetPolyline(base, 24, 'left'));
+              chains.push(offsetPolyline(base, 24, 'right'));
+            }
+          }
+        }
+        for (const p of svc.trackPath) {
+          if (dist({ lng: p[0], lat: p[1] }, stB) > 400) continue;
+          let best = Number.POSITIVE_INFINITY;
+          for (const chain of chains) {
+            for (let i = 1; i < chain.length; i += 1) {
+              const a = chain[i - 1] as LngLat;
+              const b = chain[i] as LngLat;
+              // jarak titik ke segmen (meter)
+              const latRef = (a[1] + b[1]) / 2;
+              const kx = metersPerDegLon(latRef);
+              const ky = M_PER_DEG_LAT;
+              const ax = a[0] * kx;
+              const ay = a[1] * ky;
+              const dx = (b[0] - a[0]) * kx;
+              const dy = (b[1] - a[1]) * ky;
+              const px = p[0] * kx - ax;
+              const py = p[1] * ky - ay;
+              const len2 = dx * dx + dy * dy;
+              const t = len2 > 1e-12 ? Math.max(0, Math.min(1, (px * dx + py * dy) / len2)) : 0;
+              const d = Math.hypot(px - dx * t, py - dy * t);
+              if (d < best) best = d;
+            }
+          }
+          if (best > maxOffRailM) {
+            maxOffRailM = best;
+            offRailInfo = `t${tick} arc=${run.pathArcM.toFixed(0)} off=${best.toFixed(2)}m dStB=${dist({lng:p[0],lat:p[1]}, stB).toFixed(0)} pt=${p[0].toFixed(5)},${p[1].toFixed(5)}`;
+          }
+        }
+      }
+      if (run.phase === 'dwelling' && run.nextStopStationId === 'st-b' && run.pathKind === 'service') {
+        reached = true;
+        const head = cars[0]?.centerLngLat ?? null;
+        if (head) headDistToPlatform = dist({ lng: head[0], lat: head[1] }, stB);
+        break;
+      }
+    }
+    expect(reached).toBe(true);
+    // Kepala berhenti DI PERON st-b (dulu bisa tertahan sebelum peron).
+    expect(headDistToPlatform, `jarak kepala ke peron ${headDistToPlatform.toFixed(1)} m`).toBeLessThan(60);
+    // 0 pintasan diagonal: seluruh lintasan menempel rel yang digambar.
+    expect(maxOffRailM, `titik path melenceng ${offRailInfo}`).toBeLessThan(0.4);
+    // Sinyal masuk st-b fwd memang ada di lajur yang sama dengan arah perjalanan.
+    expect(entrySig?.lane).toBe('fwd');
   }, 120_000);
 });
 

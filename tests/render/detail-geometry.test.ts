@@ -737,14 +737,14 @@ describe('P3C-1 Geometri detail stasiun & blok 350 m', () => {
     expect(aspectOf('sig-blk-seg-b-fwd-2')).toBe('red');
     expect(aspectOf('sig-blk-seg-b-fwd-1')).toBe('yellow');
     expect(aspectOf('sig-blk-seg-b-fwd-0')).toBe('green');
-    // Kaskade stasiun: exit/through fwd melindungi blok keluar pertama (seg-b fwd-0). Karena fwd-0 bebas
-    // dan sinyal berikutnya kuning, exit/through hijau; entry hijau. Untuk menguji exit merah, pakai
-    // blok keluar pertama (fwd-0) terisi.
+    // 4B3-FIX5: tiang Sinyal keluar berdiri di UJUNG PERON → yang dijaga exit/through adalah blok
+    // PERTAMA SETELAH peron (seg-b fwd-1); blok fwd-0 adalah badan peron itu sendiri. Karena fwd-1
+    // bebas, exit/through hijau; entry hijau. Untuk menguji exit merah, pakai blok fwd-1 terisi.
     const occupiedFirst: GameState = {
       ...withProbe,
       signaling: {
         ...withProbe.signaling,
-        testProbes: withProbe.signaling.testProbes.map((p) => ({ ...p, blockId: 'blk-seg-b-fwd-0' })),
+        testProbes: withProbe.signaling.testProbes.map((p) => ({ ...p, blockId: 'blk-seg-b-fwd-1' })),
       },
     };
     const snap2 = buildSignalingSnapshot(occupiedFirst);

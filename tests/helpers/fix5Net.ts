@@ -9,7 +9,6 @@ import { createNewGame } from '../../src/engine/engine';
 import { recomputeSegmentConnectivity } from '../../src/engine/network';
 import { rebuildBlocks } from '../../src/engine/signaling/blocks';
 import type {
-  Coord,
   Depot,
   FleetUnit,
   GameState,
@@ -19,10 +18,6 @@ import type {
 } from '../../src/engine/types';
 import type { ServiceRun } from '../../src/engine/types';
 
-function node(id: string, lng: number, lat: number): Coord {
-  return { lng, lat };
-}
-
 function makeNode(
   id: string,
   lng: number,
@@ -30,7 +25,7 @@ function makeNode(
   stationId: string | null,
   depotId: string | null = null,
 ): TrackNode {
-  return { id, coord: node(id, lng, -6.2), kind, stationId, depotId };
+  return { id, coord: { lng, lat: -6.2 }, kind, stationId, depotId };
 }
 
 function makeSegment(
