@@ -135,7 +135,6 @@ export function mapEngineArcToRender(
   const first = stepArcs[0]!;
   const last = stepArcs[stepArcs.length - 1]!;
   const lo = Math.min(first.engineStart, last.engineStart, first.engineEnd, last.engineEnd);
-  const hi = Math.max(first.engineStart, last.engineStart, first.engineEnd, last.engineEnd);
   return engineArc <= lo ? first.renderStartArc : last.renderEndArc;
 }
 
@@ -146,6 +145,19 @@ function polylineLenM(points: ReadonlyArray<LngLat>): number {
     total += lngLatDistanceM(points[i - 1] as LngLat, points[i] as LngLat);
   }
   return total;
+}
+
+/**
+ * 4B3-FIX5: tambah titik ke polyline tanpa duplikat berimpit (< 0.5 m).
+ * Helper level modul agar bisa dipakai di dalam maupun di luar `class MapController`
+ * tanpa menduplikasi logika dedup titik.
+ */
+function appendPathPoints(out: LngLat[], pts: ReadonlyArray<LngLat>): void {
+  for (const p of pts) {
+    const last = out[out.length - 1];
+    if (last && lngLatDistanceM(last, p) < 0.5) continue;
+    out.push(p);
+  }
 }
 
 function ensurePmtilesProtocol(): void {
@@ -326,7 +338,7 @@ function slicePolylineBetweenNearest(
     const p = points[i];
     if (p) out.push([p[0], p[1]]);
   }
-  MapController.appendPathPoints(out, [[hi.point[0], hi.point[1]]]);
+  appendPathPoints(out, [[hi.point[0], hi.point[1]]]);
   return out;
 }
 
@@ -456,7 +468,16 @@ export class MapController {
   private serviceDisplay = new Map<string, { arc: number; dir: number; phase: string }>();
   private serviceAnim = new Map<
     string,
-    { arcM: number; dirArc: 1 | -1; speedMps: number; atMs: number; lengthM: number; reverse: boolean }
+    {
+      arcM: number;
+      dirArc: 1 | -1;
+      speedMps: number;
+      atMs: number;
+      lengthM: number;
+      reverse: boolean;
+      /** 4B3-FIX5: sidik path render — hanya interpolasi bila path belum berubah. */
+      pathKey: string;
+    }
   >();
   private serviceRaf = 0;
   private shuntAnimAtMs = 0;
@@ -1413,13 +1434,14 @@ export class MapController {
       });
       // 4B3-FIX4: interpolator rAF memakai koordinat path RENDER (bukan arc engine), supaya
       // posisi antar-snapshot tidak melompat ke pangkal siding/rel (flicker & pose kembar).
-      this.serviceAnim.set('service-' + run.id, {
-        arcM: detailArc,
+      this.serviceAnim.set(animKey, {
+        arcM: headArc,
         dirArc: run.directionArc,
         speedMps: run.speedKmh / 3.6,
         atMs: Date.now(),
         lengthM,
         reverse,
+        pathKey,
       });
     }
     return out;
@@ -1643,15 +1665,6 @@ export class MapController {
     const pts = geo.map((p) => [p.lng, p.lat] as LngLat);
     // Pastikan polyline berakhir di node (arah jelajah masuk ke node).
     return dir === 'bwd' ? pts.reverse() : pts;
-  }
-
-  /** Tambah titik ke polyline tanpa duplikat berimpit (< 0.5 m). */
-  private static appendPathPoints(out: LngLat[], pts: ReadonlyArray<LngLat>): void {
-    for (const p of pts) {
-      const last = out[out.length - 1];
-      if (last && lngLatDistanceM(last, p) < 0.5) continue;
-      out.push(p);
-    }
   }
 
   /** Tahap 4B3 — jalur kereta memakai polyline rel detail (laneRails) yang sama dengan peta. */
