@@ -1,4 +1,0 @@
-
-> nusantara-transit@0.1.0-phase1 typecheck
-> node node_modules/typescript/bin/tsc --noEmit
-

@@ -1,1 +1,22 @@
-/node_modules
+# Dependensi & hasil build (package-lock.json WAJIB tetap terlacak)
+/node_modules/
+/dist/
+
+# Rahasia & konfigurasi lokal
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Artefak sementara / log /diagnostik / save pribadi
+*.log
+*.exit
+*.tmp
+*.bak
+*.swp
+*-debug.test.ts
+tmp-*.test.ts
+save-*.json
+*.sqlite
+*.db

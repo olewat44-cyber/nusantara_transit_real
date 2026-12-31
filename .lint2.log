@@ -1,4 +1,0 @@
-
-> nusantara-transit@0.1.0-phase1 lint
-> node node_modules/eslint/bin/eslint.js .
-

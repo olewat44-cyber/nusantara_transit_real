@@ -1,6 +1,0 @@
-
-> nusantara-transit@0.1.0-phase1 typecheck
-> node node_modules/typescript/bin/tsc --noEmit
-
-src/engine/network/probe.ts(45,73): error TS2304: Cannot find name 'TerrainSample'.
-EXIT=2
