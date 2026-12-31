@@ -125,6 +125,7 @@ describe('4B3-FIX4 — 1. kecepatan NYATA pose render langsir (meter, trainDtSec
 
     for (let i = 0; i < 5000; i += 1) {
       const task = Object.values(state.shuntingTasks ?? {})[0]!;
+      expect(task).toBeDefined();
       state = stepShuntingTasks(state, TICK_DT).state;
       const after = Object.values(state.shuntingTasks ?? {})[0]!;
       const pose = buildShuntRenderPose(after, SIDINGS, 'dp-1', 16, DEPOT_RAILS as never)!;
@@ -163,12 +164,17 @@ describe('4B3-FIX4 — 1. kecepatan NYATA pose render langsir (meter, trainDtSec
 
     const maxOf = (arr: number[] | undefined): number => (arr && arr.length > 0 ? Math.max(...arr) : 0);
     const approachSpeeds = speeds.get('shunting_approach') ?? [];
-    expect(approachSpeeds.length).toBeGreaterThan(0);
+    expect(approachSpeeds.length).toBeGreaterThan(1);
     expect(maxOf(speeds.get('shunting_pull_out'))).toBeLessThanOrEqual(20.5);
     expect(maxOf(approachSpeeds)).toBeLessThanOrEqual(16.5);
     // Fase approach melambat (kecepatan awal > kecepatan akhir).
-    expect(approachSpeeds[0]).toBeGreaterThan(approachSpeeds[approachSpeeds.length - 1]);
-    expect(approachSpeeds[approachSpeeds.length - 1]).toBeLessThanOrEqual(SHUNT_TIMING.approachCreepMaxKmh + 1);
+    const firstSpeed = approachSpeeds[0];
+    const lastSpeed = approachSpeeds[approachSpeeds.length - 1];
+    if (firstSpeed === undefined || lastSpeed === undefined) {
+      throw new Error('approachSpeeds kosong: tidak ada sampel kecepatan fase approach');
+    }
+    expect(firstSpeed).toBeGreaterThan(lastSpeed);
+    expect(lastSpeed).toBeLessThanOrEqual(SHUNT_TIMING.approachCreepMaxKmh + 1);
     // Tidak ada lonjakan langkah > maxSpeed·dt + 0.5 (20 km/j → 1.85 m + 0.5 m).
     const allSteps = [...steps.values()].flat();
     expect(maxOf(allSteps)).toBeLessThanOrEqual((SHUNT_TIMING.maxSpeedKmh / 3.6) * TRAIN_DT + 0.65);
