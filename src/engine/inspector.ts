@@ -437,7 +437,7 @@ export function buildDepotInspectorData(state: GameState, depotId: string): Depo
   const upgrading = upgradeProject !== null || depot.upgradingProjectId !== null;
   const constructing = depot.status === 'constructing' || constructingProject !== null;
 
-  const aspects = computeAllSignalAspects(state);
+  const aspects = computeAllSignalAspects(state, { inferOwnRoute: true });
   const depotSignals = state.signaling.signals.filter((signal) => signal.depotId === depotId);
   const toSummary = (signal: (typeof depotSignals)[number]): DepotInspectorSignal => ({
     id: signal.id,

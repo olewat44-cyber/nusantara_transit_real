@@ -174,11 +174,13 @@ describe('P3B-3 Aspek sinyal murni & kaskade 350 m', () => {
     expect(computeSignalAspect(state, 'sig-blk-seg-b-bwd-0')).toBe('green');
   });
 
-  it('kereta sendiri dikecualikan: blok miliknya tidak dianggap konflik', () => {
+  it('4B3-FIX4 head sets red: okupansi kepala sendiri memerahkan sinyal blok; kunci rute sendiri tidak', () => {
     const state0 = buildLine();
     const state = withProbes(state0, [probeOn('blk-seg-b-fwd-0', 'probe-self')]);
     expect(computeSignalAspect(state, 'sig-blk-seg-b-fwd-0')).toBe('red');
-    expect(computeSignalAspect(state, 'sig-blk-seg-b-fwd-0', { trainId: 'probe-self' })).toBe('green');
+    // HEAD SETS RED: begitu kepala berada di blok, sinyal pelindung langsung merah
+    // (termasuk untuk kereta itu sendiri) — tidak menunggu ekor/dwelling.
+    expect(computeSignalAspect(state, 'sig-blk-seg-b-fwd-0', { trainId: 'probe-self' })).toBe('red');
     expect(computeSignalAspect(state, 'sig-blk-seg-b-fwd-0', { trainId: 'probe-other' })).toBe('red');
   });
 

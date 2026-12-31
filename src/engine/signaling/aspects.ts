@@ -40,6 +40,17 @@ export interface SignalAspectContext {
   readonly signalDegraded?: boolean;
   /** Abaikan kunci rute (dipakai untuk tampilan murni / pengujian). */
   readonly ignoreRoutes?: boolean;
+  /**
+   * 4B3-FIX4 (e): untuk tampilan/snapshot tanpa `trainId`, inferensi pemilik rute
+   * mencegah kunci rute sendiri memerahkan sinyal di depan kereta (anti self-block).
+   * Default false agar query murni P3B ("kunci rute aktif kereta lain → merah") utuh.
+   */
+  readonly inferOwnRoute?: boolean;
+  /** Okupansi & kunci rute yang dihitung sekali per computeAllSignalAspects. */
+  readonly precomputed?: {
+    readonly occupied: ReadonlyMap<string, string>;
+    readonly locked: ReadonlyMap<string, string>;
+  };
 }
 
 /** Hasil evaluasi detail satu sinyal. */
@@ -125,6 +136,7 @@ export function computeOccupiedBlocks(
     if (list) (list as Array<(typeof allBlocks)[number]>).push(b);
     else blocksBySeg.set(b.segmentId, [b]);
   }
+  const segById = new Map(state.segments.map((sg) => [sg.id, sg]));
   const stationByNode = new Map<string, (typeof state.stations)[number]>();
   for (const st of state.stations) {
     if (st.nodeId) stationByNode.set(st.nodeId, st);
@@ -137,25 +149,30 @@ export function computeOccupiedBlocks(
       map.set(b.id, runId);
     }
   };
+  // 4B3-FIX4 (e): okupansi HANYA pada rentang [tail, head] nyata tanpa toleransi
+  // ke depan. Toleransi lama (+0,35 m kepala & ±0,5 m batas blok) membuat blok
+  // berikutnya terisi ~0,85 m SEBELUM kepala melewati tiang → Sinyal blok/entry
+  // self-block & pengereman palsu (kereta mandek tepat di depan sinyal hijau).
+  const EPS = 1e-6;
   for (const run of Object.values(services.activeRuns)) {
     if (excludeTrainId !== undefined && run.id === excludeTrainId) continue;
     const dirSign: 1 | -1 = run.directionArc === -1 ? -1 : 1;
     const head = run.pathArcM;
     const lenM = runTrainLengthM(state, run);
     const tail = dirSign === 1 ? Math.max(0, head - lenM) : Math.min(run.pathLengthM, head + lenM);
-    const lo = Math.min(head, tail) - 0.35;
-    const hi = Math.max(head, tail) + 0.35;
+    const lo = Math.min(head, tail);
+    const hi = Math.max(head, tail);
     for (const step of run.pathSegments) {
       const stepLo = step.startArcM;
       const stepHi = step.endArcM;
-      const seg = state.segments.find((sg) => sg.id === step.segmentId);
+      const seg = segById.get(step.segmentId);
       if (!seg) continue;
       const lane: 'fwd' | 'bwd' =
         dirSign === -1 ? (step.dir === 'fwd' ? 'bwd' : 'fwd') : step.dir;
       const span = stepHi - stepLo;
       const a0 = Math.max(lo, stepLo);
       const a1 = Math.min(hi, stepHi);
-      if (a1 >= a0 && span > 1e-9) {
+      if (a1 >= a0 - EPS && span > 1e-9) {
         const segLen = Math.max(0.001, seg.lengthM);
         const localMin =
           dirSign === 1 ? ((a0 - stepLo) / span) * segLen : ((stepHi - a1) / span) * segLen;
@@ -163,21 +180,16 @@ export function computeOccupiedBlocks(
           dirSign === 1 ? ((a1 - stepLo) / span) * segLen : ((stepHi - a0) / span) * segLen;
         for (const b of blocksBySeg.get(step.segmentId) ?? []) {
           if (b.lane !== lane && b.lane !== 'both') continue;
-          const blo = Math.min(b.startOffsetM, b.endOffsetM) - 0.5;
-          const bhi = Math.max(b.startOffsetM, b.endOffsetM) + 0.5;
-          if (localMax >= blo && localMin <= bhi) map.set(b.id, run.id);
+          const blo = Math.min(b.startOffsetM, b.endOffsetM);
+          const bhi = Math.max(b.startOffsetM, b.endOffsetM);
+          if (localMax >= blo - EPS && localMin <= bhi + EPS) map.set(b.id, run.id);
         }
       }
-      // Blok stasiun di kedua ujung langkah yang tercakup rentang ekor..kepala.
-      const originNode =
-        dirSign === 1
-          ? step.dir === 'fwd'
-            ? seg.fromNodeId
-            : seg.toNodeId
-          : step.dir === 'fwd'
-            ? seg.toNodeId
-            : seg.fromNodeId;
-      const destNode =
+      // Blok stasiun: hanya node yang dilintasi KEPALA (head) yang menandai okupansi.
+      // Dahulu kedua ujung langkah dicek terhadap rentang ekor..kepala, sehingga stasiun
+      // tujuan ditandai terisi ~100 m SEBELUM kepala tiba → Sinyal langsung/entry
+      // self-block & KRL mandek di depan stasiun (FIX4 HEAD SETS RED / TAIL RELEASES).
+      const headNode =
         dirSign === 1
           ? step.dir === 'fwd'
             ? seg.toNodeId
@@ -185,14 +197,26 @@ export function computeOccupiedBlocks(
           : step.dir === 'fwd'
             ? seg.fromNodeId
             : seg.toNodeId;
-      const originArc = dirSign === 1 ? stepLo : stepHi;
-      const destArc = dirSign === 1 ? stepHi : stepLo;
-      if (originArc >= lo && originArc <= hi) {
-        const st = stationByNode.get(originNode);
+      const headArc = dirSign === 1 ? stepHi : stepLo;
+      if (headArc >= lo - EPS && headArc <= hi + EPS) {
+        const st = stationByNode.get(headNode);
         if (st) markStation(st.id, lane, run.id);
       }
-      if (destArc >= lo && destArc <= hi) {
-        const st = stationByNode.get(destNode);
+      // 4B3-FIX4: blok stasiun di sisi KEBERANGKATAN tetap terisi selama EKOR belum
+      // melewatinya. Tanpa ini kereta yang masih berdiri di peron asal (pathArcM = 0,
+      // ujung langkah berikutnya jauh di depan) tidak mengisi blok peron sama sekali →
+      // Sinyal masuk tetap hijau kuning padahal kepala sudah melewati tiang.
+      const departNode =
+        dirSign === 1
+          ? step.dir === 'fwd'
+            ? seg.fromNodeId
+            : seg.toNodeId
+          : step.dir === 'fwd'
+            ? seg.toNodeId
+            : seg.fromNodeId;
+      const departArc = dirSign === 1 ? stepLo : stepHi;
+      if (departArc >= lo - EPS && departArc <= hi + EPS) {
+        const st = stationByNode.get(departNode);
         if (st) markStation(st.id, lane, run.id);
       }
     }
@@ -326,8 +350,8 @@ export function evaluateSignalAspect(
   visiting?: Set<string>,
 ): SignalAspectDetail {
   const signalById = new Map(state.signaling.signals.map((s) => [s.id, s]));
-  const occupied = computeOccupiedBlocks(state);
-  const locked = lockedBlocks(state);
+  const occupied = ctx.precomputed?.occupied ?? computeOccupiedBlocks(state);
+  const locked = ctx.precomputed?.locked ?? lockedBlocks(state);
   const memo = cache ?? new Map<string, EvalInternal>();
   const stack = visiting ?? new Set<string>();
   const trainClass: TrainClass =
@@ -343,7 +367,9 @@ export function evaluateSignalAspect(
               r.trainId === ctx.trainId &&
               (r.status === 'active' || r.status === 'pending' || r.status === 'released'),
           )
-        : routeOwningSignal(state, signalId);
+        : ctx.inferOwnRoute
+          ? routeOwningSignal(state, signalId)
+          : undefined;
   const routeOnSignal = (sig: Signal): boolean => {
     if (!trainRoute) return true;
     const relevant = sig.kind === 'entry' ? sig.branchBlockIds : sig.governedBlockIds;
@@ -513,16 +539,18 @@ export function computeSignalAspect(state: GameState, signalId: string, ctx: Sig
   return evaluateSignalAspect(state, signalId, ctx).aspect;
 }
 
-/** Evaluasi seluruh sinyal sekaligus (satu cache; deterministik & murni). */
+/** Evaluasi seluruh sinyal sekaligus (satu cache & okupansi dihitung sekali; deterministik & murni). */
 export function computeAllSignalAspects(
   state: GameState,
   ctx: SignalAspectContext = {},
 ): Readonly<Record<string, SignalAspectDetail>> {
   const cache = new Map<string, EvalInternal>();
+  const precomputed = ctx.precomputed ?? { occupied: computeOccupiedBlocks(state), locked: lockedBlocks(state) };
+  const sharedCtx: SignalAspectContext = { ...ctx, precomputed };
   const result: Record<string, SignalAspectDetail> = {};
   const sorted = [...state.signaling.signals].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const sig of sorted) {
-    result[sig.id] = evaluateSignalAspect(state, sig.id, ctx, cache);
+    result[sig.id] = evaluateSignalAspect(state, sig.id, sharedCtx, cache);
   }
   return result;
 }

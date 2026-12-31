@@ -538,7 +538,7 @@ export class SimHost {
 
 /** Sidik aspek seluruh sinyal — deteksi perubahan aspek pada satu tick. */
 function signalAspectSignature(state: GameState): string {
-  const detail = computeAllSignalAspects(state);
+  const detail = computeAllSignalAspects(state, { inferOwnRoute: true });
   let out = '';
   for (const id of Object.keys(detail).sort()) out += detail[id]?.aspect.charAt(0) ?? '?';
   return out;

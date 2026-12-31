@@ -16,7 +16,12 @@ import type {
   ServiceRun,
   ServiceState,
 } from '../types';
-import { computeAllSignalAspects, computeOccupiedBlocks, runTrainLengthM } from '../signaling/aspects';
+import {
+  computeOccupiedBlocks,
+  evaluateSignalAspect,
+  runTrainLengthM,
+  type SignalAspectContext,
+} from '../signaling/aspects';
 import { findDepotToDepotRoute, findDepotToStationRoute, type RailRoute } from './pathfinding';
 
 /** Angka tempo dinas [PROPOSED] — satu sumber untuk engine, UI & tes. */
@@ -392,7 +397,10 @@ export function buildServicePath(
 interface ComplianceResult {
   readonly limitKmh: number;
   readonly capMps: number;
+  /** Target rem (8–12 m sebelum tiang/blok) untuk kurva pengereman halus. */
   readonly stopAtArc: number | null;
+  /** Batas keras anti-SPAD: kepala tidak boleh melewati tiang/blok (~0,5 m sebelum). */
+  readonly hardStopAtArc: number | null;
   readonly reason: ServiceRun['blockingReason'];
   readonly aspect: 'green' | 'yellow' | 'red' | null;
   readonly signalId: string | null;
@@ -410,6 +418,7 @@ function evaluateCompliance(
   let limitKmh = Math.min(maxSpeedKmh, segLimitKmh);
   let capMps = limitKmh / 3.6;
   let stopAtArc: number | null = null;
+  let hardStopAtArc: number | null = null;
   let reason: ServiceRun['blockingReason'] = 'none';
   let aspect: 'green' | 'yellow' | 'red' | null = 'green';
   let signalId: string | null = null;
@@ -457,10 +466,14 @@ function evaluateCompliance(
           capMps = 0;
         } else if (isAhead(dirSign === 1 ? a : b)) {
           const boundary = dirSign === 1 ? a - 9 : b + 9;
+          const hardArc = dirSign === 1 ? a - 0.5 : b + 0.5;
           if (stopAtArc === null || aheadDist(boundary) < aheadDist(stopAtArc)) {
             stopAtArc = boundary;
             reason = 'power_out';
             aspect = 'red';
+          }
+          if (hardStopAtArc === null || aheadDist(hardArc) < aheadDist(hardStopAtArc)) {
+            hardStopAtArc = hardArc;
           }
         }
       }
@@ -479,11 +492,15 @@ function evaluateCompliance(
     });
     if (occupiedByOther) {
       const boundary = dirSign === 1 ? entryArc - 10 : entryArc + 10;
+      const hardArc = dirSign === 1 ? entryArc - 0.5 : entryArc + 0.5;
       if (stopAtArc === null || aheadDist(boundary) < aheadDist(stopAtArc)) {
         stopAtArc = boundary;
         reason = 'single_track_wait';
         aspect = 'red';
         signalId = step.segmentId;
+      }
+      if (hardStopAtArc === null || aheadDist(hardArc) < aheadDist(hardStopAtArc)) {
+        hardStopAtArc = hardArc;
       }
       break;
     }
@@ -506,16 +523,27 @@ function evaluateCompliance(
         if (blockId) lockedByOthers.add(blockId);
       }
     }
+    const occupiedAll = computeOccupiedBlocks(state);
+    const lockedMap = new Map<string, string>();
+    for (const id of lockedByOthers) lockedMap.set(id, 'other');
+    // Blok yang ditempati/terkunci oleh kereta lain SAAT INI tidak boleh ikut
+    // memerahkan sinyal kaskade di depan kereta ini (bila kunci rute sudah dilepas).
+    // Sinyal merah aktif tetap dicek lewat evaluateSignalAspect pada tiangnya.
     const blockedForRun = (blockId: string): boolean =>
       occupiedByOthers.has(blockId) || lockedByOthers.has(blockId);
     const stationByNodeId = new Map<string, (typeof state.stations)[number]>();
     for (const st of state.stations) if (st.nodeId) stationByNodeId.set(st.nodeId, st);
-    const consider = (boundaryArc: number, sigId: string): void => {
-      if (stopAtArc !== null && aheadDist(boundaryArc) >= aheadDist(stopAtArc)) return;
-      stopAtArc = boundaryArc;
-      signalId = sigId;
-      reason = aheadDist(boundaryArc) <= 90 ? 'red_signal' : 'yellow_caution';
-      aspect = aheadDist(boundaryArc) <= 90 ? 'red' : 'yellow';
+    const consider = (boundaryArc: number, hardArc: number, sigId: string): void => {
+      const d = aheadDist(boundaryArc);
+      if (stopAtArc === null || d < aheadDist(stopAtArc)) {
+        stopAtArc = boundaryArc;
+        signalId = sigId;
+        reason = d <= 90 ? 'red_signal' : 'yellow_caution';
+        aspect = d <= 90 ? 'red' : 'yellow';
+      }
+      if (hardStopAtArc === null || aheadDist(hardArc) < aheadDist(hardStopAtArc)) {
+        hardStopAtArc = hardArc;
+      }
     };
     for (const step of run.pathSegments) {
       const seg = state.segments.find((sg) => sg.id === step.segmentId);
@@ -548,7 +576,8 @@ function evaluateCompliance(
         if (aheadDist(entryArc) > 1500) continue;
         if (!blockedForRun(block.id)) continue;
         const boundary = dirSign === 1 ? entryArc - 10 : entryArc + 10;
-        consider(boundary, block.id);
+        const hardArc = dirSign === 1 ? entryArc - 0.5 : entryArc + 0.5;
+        consider(boundary, hardArc, block.id);
       }
       // Blok stasiun (through/platform) di node tujuan langkah — Sinyal masuk/langsung.
       const destNode =
@@ -572,7 +601,8 @@ function evaluateCompliance(
           const blocked = stationBlocks.find((b) => blockedForRun(b.id));
           if (blocked) {
             const boundary = dirSign === 1 ? entryArc - 10 : entryArc + 10;
-            consider(boundary, 'sig-entry-' + station.id + '-' + travelLane);
+            const hardArc = dirSign === 1 ? entryArc - 0.5 : entryArc + 0.5;
+            consider(boundary, hardArc, 'sig-entry-' + station.id + '-' + travelLane);
           }
         }
       }
@@ -694,21 +724,51 @@ function evaluateCompliance(
       }
     }
     if (signalCandidates.length > 0) {
-      // Evaluasi dengan konteks kereta ini: kunci rute sendiri tidak memblokir, tetapi
-      // okupansi rangkaian sendiri (head-pass) tetap membuat sinyal merah.
-      const aspects = computeAllSignalAspects(state, { trainId: runId });
-      let nearestRed: { id: string; boundary: number; dist: number } | null = null;
+      // 4B3-FIX4 (e): evaluasi HANYA sinyal kandidat di rute kereta (bukan seluruh sinyal
+      // di jaringan tiap tick), dengan kelas propulsi nyata — KAJJ diesel tidak boleh
+      // dihentikan oleh aspek powerOut khusus KRL. Kunci rute sendiri diabaikan (anti
+      // self-block), sedangkan okupansi kepala sendiri memerahkan sinyal setelah lewat.
+      const trainClass = run.kind === 'krl' ? 'KRL' : 'KAJJ';
+      const propulsion = run.kind === 'krl' ? 'electric' : 'diesel';
+      const ctx: SignalAspectContext = {
+        trainId: runId,
+        trainClass,
+        propulsion,
+        precomputed: { occupied: occupiedAll, locked: lockedMap },
+      };
+      const cache = new Map();
+      let nearestRed: { id: string; boundary: number; hardArc: number; dist: number } | null = null;
       for (const candidate of signalCandidates) {
         if (!isAhead(candidate.mastArc)) continue;
-        const aspectDetail = aspects[candidate.id];
-        if (!aspectDetail || aspectDetail.aspect !== 'red') continue;
         const distToMast = aheadDist(candidate.mastArc);
         if (distToMast > 1500) continue;
+        // Sinyal stasiun/depo dengan blok keluar pertama (exit/through) memerintah
+        // blok keluar itu. Bila blok itu ditempati KEPALA kereta ini sendiri, sinyal
+        // itu sudah dilewati (head-pass) — bukan penghalang di depan.
+        if (
+          occupiedAll.get(candidate.id.replace(/^sig-(?:exit|through)-/, 'blk-')) === runId &&
+          distToMast < 1
+        ) {
+          continue;
+        }
+        const aspectDetail = evaluateSignalAspect(state, candidate.id, ctx, cache);
+        if (aspectDetail.aspect !== 'red') continue;
         // Target berhenti 10 m SEBELUM tiang (8–12 m sesuai aturan operasi).
-        const boundary = dirSign === 1 ? candidate.mastArc - 10 : candidate.mastArc + 10;
+        // Sinyal exit/through di ujung lintasan berdiri di titik akhir peron: jangan
+        // memerintah berhenti 10 m sebelum ujung peron karena kereta takkan pernah
+        // mencapai pemberhentian stasiun (dwelling/turnaround).
+        const isEndOfPath =
+          candidate.mastArc >= run.pathLengthM - 0.5 ||
+          candidate.mastArc <= 0.5;
+        const boundary = isEndOfPath
+          ? candidate.mastArc
+          : dirSign === 1
+            ? candidate.mastArc - 10
+            : candidate.mastArc + 10;
+        const hardArc = dirSign === 1 ? candidate.mastArc - 0.5 : candidate.mastArc + 0.5;
         const distToBoundary = aheadDist(boundary);
         if (nearestRed === null || distToBoundary < nearestRed.dist) {
-          nearestRed = { id: candidate.id, boundary, dist: distToBoundary };
+          nearestRed = { id: candidate.id, boundary, hardArc, dist: distToBoundary };
         }
       }
       if (
@@ -719,6 +779,12 @@ function evaluateCompliance(
         signalId = nearestRed.id;
         reason = nearestRed.dist <= 90 ? 'red_signal' : 'yellow_caution';
         aspect = nearestRed.dist <= 90 ? 'red' : 'yellow';
+      }
+      if (
+        nearestRed !== null &&
+        (hardStopAtArc === null || aheadDist(nearestRed.hardArc) < aheadDist(hardStopAtArc))
+      ) {
+        hardStopAtArc = nearestRed.hardArc;
       }
     }
     const reasonNow: string = reason ?? 'none';
@@ -735,7 +801,7 @@ function evaluateCompliance(
     }
   }
 
-  return { limitKmh, capMps, stopAtArc, reason, aspect, signalId };
+  return { limitKmh, capMps, stopAtArc, hardStopAtArc, reason, aspect, signalId };
 }
 
 function stepRunMotion(
@@ -885,24 +951,26 @@ function stepRunMotion(
   if (desiredMps > speedMps) newMps = Math.min(desiredMps, speedMps + accel * dtSec);
   else newMps = Math.max(desiredMps, speedMps - decel * dtSec);
   newMps = clampSpeed(newMps, cruiseMps);
-  // Hard anti-SPAD: bila titik berhenti sudah terlewati (mis. aspek berubah merah saat
-  // kepala sudah di dalam 10 m sebelum tiang), kereta berhenti DI TEMPAT — tidak boleh
-  // bergerak maju lagi melewati tiang walau satu tick besar/emergency.
+  // Hard anti-SPAD: batas keras adalah TIANG/blok (≈0,5 m sebelum), bukan titik rem
+  // 10 m sebelum tiang. Bila titik rem terlewati karena dt besar, kereta tetap boleh
+  // merayap mendekati tiang lalu berhenti — tidak boleh membeku selamanya di belakang
+  // titik rem maupun melewati tiang merah.
+  const hardStopAtArcPreview: number | null = compliance.hardStopAtArc;
   if (
-    stopAtArcPreview !== null &&
+    hardStopAtArcPreview !== null &&
     (next.directionArc === 1
-      ? stopAtArcPreview < next.pathArcM - 1e-6
-      : stopAtArcPreview > next.pathArcM + 1e-6)
+      ? hardStopAtArcPreview <= next.pathArcM + 1e-6
+      : hardStopAtArcPreview >= next.pathArcM - 1e-6)
   ) {
     newMps = 0;
   }
 
   let travelled = newMps * dtSec;
   let newArc = next.pathArcM + next.directionArc * travelled;
-  const stopAtArc: number | null = compliance.stopAtArc;
-  if (stopAtArc !== null) {
-    if (next.directionArc === 1 && newArc > stopAtArc) newArc = Math.max(next.pathArcM, stopAtArc);
-    if (next.directionArc === -1 && newArc < stopAtArc) newArc = Math.min(next.pathArcM, stopAtArc);
+  const hardStopAtArc: number | null = compliance.hardStopAtArc;
+  if (hardStopAtArc !== null) {
+    if (next.directionArc === 1 && newArc > hardStopAtArc) newArc = Math.max(next.pathArcM, hardStopAtArc);
+    if (next.directionArc === -1 && newArc < hardStopAtArc) newArc = Math.min(next.pathArcM, hardStopAtArc);
   }
   let arrivedStop: ServicePathStop | null = null;
 

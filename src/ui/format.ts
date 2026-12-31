@@ -106,8 +106,13 @@ export function formatRemainingDuration(remainingTicks: number): string {
   const safe = Math.max(0, Math.floor(remainingTicks));
   if (safe < TICKS_PER_MIN) return '< 1 mnt';
   if (safe >= TICKS_PER_DAY) {
+    // id-ID memakai koma desimal ("2,5 hari"); ICU Node modern memakai titik, jadi format eksplisit.
     const days = safe / TICKS_PER_DAY;
-    return `${new Intl.NumberFormat('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(days)} hari`;
+    const tenths = Math.round(days * 10);
+    const whole = Math.floor(tenths / 10);
+    const frac = tenths % 10;
+    const wholeText = new Intl.NumberFormat('id-ID').format(whole);
+    return `${wholeText},${frac} hari`;
   }
   if (safe >= TICKS_PER_HOUR) {
     const hours = Math.floor(safe / TICKS_PER_HOUR);

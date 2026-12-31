@@ -156,7 +156,7 @@ export interface SnapshotSignaling {
 
 /** Bangun view persinyalan murni: aspek dihitung sekali di sini, UI tidak perlu menurunkan rumus. */
 export function buildSignalingSnapshot(state: GameState): SnapshotSignaling {
-  const detail = computeAllSignalAspects(state);
+  const detail = computeAllSignalAspects(state, { inferOwnRoute: true });
   const blockById = new Map(state.signaling.blocks.map((block) => [block.id, block]));
   const aspects: Record<string, SignalAspect> = {};
   const signals: SnapshotSignal[] = state.signaling.signals.map((signal) => {
