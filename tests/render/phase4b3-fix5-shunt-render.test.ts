@@ -146,10 +146,12 @@ describe('4B3-FIX4 — 1. kecepatan NYATA pose render langsir (meter, trainDtSec
       if (after.phase === 'shunting_approach') {
         coachNearArc = pose.coachNearFromThroatM;
         // Ujung dekat gerbong lokomotif tidak boleh menembus gerbong terparkir (0 overlap).
+        // Arc diukur dari buffer stop: ujung dekat gerbong = trackLen − coachNearFromThroat.
+        // Loko mundur dari headshunt (arc > trackLen) lalu berhenti DI DEPAN gerbong, jadi
+        // batasnya adalah BATAS BAWAH (ekor loko tidak boleh masuk badan gerbong).
         const locoRear = pose.headArcM - SHUNT_YARD.locoLengthM;
-        expect(locoRear).toBeLessThanOrEqual(
-          SHUNT_YARD.trackLenM - SHUNT_COUPLER_GAP_M + 0.5,
-        );
+        const coachNearArcM = SHUNT_YARD.trackLenM - pose.coachNearFromThroatM;
+        expect(locoRear).toBeGreaterThanOrEqual(coachNearArcM - 0.5);
       }
       prevPoseHead = pose.headArcM;
       prevPhase = after.phase;

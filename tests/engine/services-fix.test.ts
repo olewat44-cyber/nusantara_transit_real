@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { fleetPurchasePrice, SAVE_SCHEMA_VERSION } from '../../src/engine/balance';
 import { applyCommand, createNewGame, tick } from '../../src/engine/engine';
-import { SHUNT_TIMING } from '../../src/engine/fleet/shunting';
+import { SHUNT_TIMING, SHUNT_YARD } from '../../src/engine/fleet/shunting';
 import { computeDepotUsedSlots } from '../../src/engine/fleet';
 import { validateState } from '../../src/engine/save/validate';
 import { stepServicesTick } from '../../src/engine/services/runtime';
@@ -759,7 +759,18 @@ describe('4B3-FIX2 — langsi KAJJ stabil (track index, anti tembus, sinyal live
         prevProgress = task.progressM;
         if (task.phase === 'shunting_approach') {
           sawApproach = true;
-          const nearS = 200 - (task.progressM - task.leg1M);
+          // 4B3-FIX4: `progressM` fase approach juga memuat tempuh LADDER depo (dari headshunt
+          // internal menyusuri wesel ke leher jalur gerbong) — itu bukan gerak di dalam jalur
+          // simpan. Koordinat-s lokomotif = sisa tempuh setelah bagian ladder dikeluarkan.
+          const approachTotalM = task.totalPathM - task.leg1M;
+          const ladderM = Math.max(
+            0,
+            approachTotalM -
+              (SHUNT_YARD.headshuntM -
+                (SHUNT_YARD.locoLengthM - SHUNT_YARD.parkInsetM + SHUNT_YARD.couplerGapM)),
+          );
+          const travelledInSidingM = Math.max(0, task.progressM - task.leg1M - ladderM);
+          const nearS = 200 - travelledInSidingM;
           expect(nearS).toBeGreaterThanOrEqual(frontS + 0.5);
         }
         if (task.phase === 'coupling') sawCoupling = true;

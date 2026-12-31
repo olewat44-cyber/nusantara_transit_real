@@ -252,6 +252,14 @@ function extendToInternalHeadshunt(
       }
     }
   }
+  // 4B3-FIX4: bila rel ladder/lead tidak dapat disusuri (geometri depo buntu, atau data rel
+  // belum lengkap) tetap sediakan headshunt internal sebagai lanjutan LURUS sepanjang
+  // `headshuntM` dari leher. Tanpa ini ujung path hanya sepanjang jalur simpan, sehingga
+  // `headArcM` fase approach/pull_out tertahan di ujung path → lokomotif tampak diam total
+  // di belakang gerbong sementara mesin terus memajukan `progressM`.
+  if (out.length === base.length) {
+    return extendBeyondThroat(base, headshuntM);
+  }
   return out;
 }
 
