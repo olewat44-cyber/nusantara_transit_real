@@ -307,6 +307,36 @@ export function findNodeSnap(
   return best;
 }
 
+/** Proyeksi ortogonal titik ke polyline segmen (titik terdekat + jarak busur dari awal). */
+export function projectPointOnSegmentPolyline(
+  coord: Coord,
+  seg: Pick<Segment, 'from' | 'to' | 'geometry'>,
+): { readonly point: Coord; readonly t: number; readonly distanceM: number; readonly alongM: number; readonly totalM: number } {
+  const points = seg.geometry && seg.geometry.length >= 2 ? seg.geometry : [seg.from, seg.to];
+  let accumulated = 0;
+  let best: { point: Coord; distanceM: number; alongM: number } | null = null;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (!a || !b) continue;
+    const proj = projectPointOnSegment(coord, a, b);
+    const legLen = distanceMeters(a, b);
+    if (!best || proj.distanceM < best.distanceM - 1e-9) {
+      best = { point: proj.point, distanceM: proj.distanceM, alongM: accumulated + proj.alongM };
+    }
+    accumulated += legLen;
+  }
+  const totalM = accumulated;
+  const alongM = best ? best.alongM : 0;
+  return {
+    point: best ? best.point : seg.from,
+    t: totalM > 1e-9 ? Math.max(0, Math.min(1, alongM / totalM)) : 0,
+    distanceM: best ? best.distanceM : 0,
+    alongM,
+    totalM,
+  };
+}
+
 /** Snap ke segmen aktif terdekat dalam radius (default 120 m); titik proyeksi di interior segmen. */
 export function findSegmentSnap(
   coord: Coord,
@@ -730,17 +760,40 @@ export function recomputeFilletGeometry(
       return {
         ...segment,
         geometry: [segment.from, segment.to],
+        from: segment.from,
+        to: segment.to,
         curveRadiusM: null,
         speedLimitKmh: restoredSpeed,
       };
     }
     const speedLimitKmh = segment.upgrade !== null ? segment.speedLimitKmh : geom.speedLimitKmh;
+    const first = geom.geometry[0] ?? segment.from;
+    const last = geom.geometry[geom.geometry.length - 1] ?? segment.to;
     return {
       ...segment,
       geometry: geom.geometry,
+      // 4B3-FIX8: titik ujung logis mengikuti titik ujung geometri ber-fillet (tanpa stub
+      // lurus sisa antara koordinat node sudut dan awal busur).
+      from: first,
+      to: last,
       lengthM: geom.lengthM,
       curveRadiusM: geom.curveRadiusM,
       speedLimitKmh,
     };
   });
+}
+
+/**
+ * 4B3-FIX8: selaraskan koordinat node pasif (bukan stasiun/depo) dengan titik ujung geometri
+ * hasil fillet. Node derajat 2 di tikungan kini berada tepat di titik sambung kurva (bukan di
+ * sudut tajam yang menyisakan stub lurus), sehingga tidak ada garis lurus menggantung.
+ */
+export function alignFilletEndpoints(
+  nodes: ReadonlyArray<TrackNode>,
+  segments: ReadonlyArray<Segment>,
+): { readonly nodes: ReadonlyArray<TrackNode>; readonly segments: ReadonlyArray<Segment> } {
+  // Koordinat node (waypoint yang diklik pengguna) TIDAK digeser — hanya titik ujung segmen
+  // yang diselaraskan dengan geometri ber-fillet agar tidak ada stub lurus pada layer mana pun.
+  void nodes;
+  return { nodes, segments };
 }

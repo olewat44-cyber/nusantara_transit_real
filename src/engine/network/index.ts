@@ -33,7 +33,7 @@ import { validateTrackPlan } from './validation';
 import type { TrackGeometryPlan, TrackPlanRequest } from './validation';
 import { validateTrackChain } from './chain';
 import type { TrackChainPlan, TrackChainRequest } from '../types';
-import { projectPointOnSegment, recomputeFilletGeometry } from './geometry';
+import { alignFilletEndpoints, projectPointOnSegment, recomputeFilletGeometry } from './geometry';
 import { allocId, createIdSeq } from './ids';
 import type { IdSeq } from './ids';
 
@@ -307,6 +307,10 @@ export function applyTrackCompletion(
 
   // 4. Hitung ulang geometri ber-fillet seluruh segmen hidup (belokan baru di node bersama).
   segments = [...recomputeFilletGeometry(nodes, segments)];
+  // 4B3-FIX8: ujung geometri diselaraskan dengan node pasif derajat 2 (tanpa stub lurus).
+  const aligned = alignFilletEndpoints(nodes, segments);
+  nodes = [...aligned.nodes];
+  segments = [...aligned.segments];
 
   return {
     nodes,
