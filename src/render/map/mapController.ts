@@ -342,6 +342,22 @@ function slicePolylineBetweenNearest(
   return out;
 }
 
+/** Sub-polyline terorientasi dari titik terdekat `fromTarget` menuju `toTarget`. */
+function slicePolylineBetweenNearestOriented(
+  points: ReadonlyArray<LngLat>,
+  fromTarget: LngLat,
+  toTarget: LngLat,
+): LngLat[] {
+  if (points.length < 2) return [];
+  const a = nearestPointOnPolyline(points, fromTarget);
+  const b = nearestPointOnPolyline(points, toTarget);
+  const aArc = arcAtNearest(points, a);
+  const bArc = arcAtNearest(points, b);
+  if (aArc <= bArc + 1e-9) return slicePolylineBetweenNearest(points, fromTarget, toTarget);
+  const reversed = [...points].reverse() as LngLat[];
+  return slicePolylineBetweenNearest(reversed, fromTarget, toTarget);
+}
+
 /** Panjang arc kumulatif ke posisi proyeksi `hit` pada polyline. */
 function arcAtNearest(points: ReadonlyArray<LngLat>, hit: NearestOnPolyline): number {
   let acc = 0;
@@ -368,18 +384,6 @@ function slicePolylinePrefixAtNearest(points: ReadonlyArray<LngLat>, target: Lng
   }
   const last = out[out.length - 1];
   if (!last || lngLatDistanceM(last, hit.point) > 0.01) out.push(hit.point);
-  return out;
-}
-
-/** Sufiks polyline dari titik terdekat ke `target` sampai titik akhir. */
-function slicePolylineSuffixAtNearest(points: ReadonlyArray<LngLat>, target: LngLat): LngLat[] {
-  if (points.length === 0) return [];
-  const hit = nearestPointOnPolyline(points, target);
-  const out: LngLat[] = [hit.point];
-  for (let i = hit.index; i < points.length; i += 1) {
-    const p = points[i] as LngLat;
-    if (lngLatDistanceM(out[out.length - 1] as LngLat, p) > 0.01) out.push([p[0], p[1]]);
-  }
   return out;
 }
 
@@ -1699,6 +1703,21 @@ export class MapController {
         out.push(p);
       }
     };
+    /** Rel utama stasiun + titik tengah peron (proyeksi ke rel, bukan verteks). */
+    const stationRailAt = (
+      nodeId: string | null,
+      lane: 'fwd' | 'bwd',
+    ): { rail: LngLat[]; coord: LngLat; anchor: LngLat } | null => {
+      if (!nodeId) return null;
+      const station = this.detailData?.stations.find((st) => st.nodeId === nodeId);
+      if (!station) return null;
+      const railRaw = this.stationLaneRail(nodeId, lane);
+      if (!railRaw || railRaw.length < 2) return null;
+      const coord: LngLat = [station.coord.lng, station.coord.lat];
+      const anchor = nearestPointOnPolyline(railRaw, coord).point;
+      return { rail: railRaw, coord, anchor };
+    };
+    void endAnchorLane;
     for (const step of steps) {
       const dir = reverse ? (step.dir === 'fwd' ? 'bwd' : 'fwd') : step.dir;
       // 4B3-FIX4: lajur FISIK yang dipakai satu langkah = lajur arah asli langkah itu.
@@ -1709,30 +1728,20 @@ export class MapController {
       const sceneSeg = scene?.segments.find((sg) => sg.segmentId === step.segmentId);
       const engineStartArc = reverse ? step.endArcM : step.startArcM;
       const engineEndArc = reverse ? step.startArcM : step.endArcM;
-      const engineSpanM = Math.abs(engineEndArc - engineStartArc);
       let pts: LngLat[] | null = null;
       if (sceneSeg) {
         const lane = sceneSeg.laneRails.find((lr) => lr.lane === laneDir);
-        // 4B3-FIX4: rel detail hanya mencakup JENDELA sekitar stasiun — untuk langkah panjang
-        // rel itu terpotong, lalu jembatan lurus pengganti menambah ratusan meter sehingga
-        // rasio render/engine melonjak ~1,7× (kereta tampak melesat/melompat di garpu).
-        // Pakai rel detail hanya bila panjangnya sepadan dengan rentang langkah engine.
-        const usable = (candidate: ReadonlyArray<LngLat>): boolean => {
-          if (candidate.length < 2) return false;
-          if (engineSpanM <= 1e-6) return true;
-          return polylineLenM(candidate) >= engineSpanM * 0.6;
-        };
+        // 4B3-FIX6: rel detail yang sudah dipotong footprint stasiun/depo SELALU dipakai
+        // meski lebih pendek dari 60% langkah (segmen panjang antar dua stasiun bisa menyisakan
+        // koridor pendek). Sambungan ke peron memakai rel utama stasiun yang nyata digambar,
+        // bukan garis lurus dari node center yang memotong ikon stasiun.
         if (lane && lane.points.length >= 2) {
-          // 4B3-FIX4: laneRail selalu tersimpan dari fromNode→toNode; saat arah jelajah bwd
-          // (termasuk rangkaian balik arah) urutannya WAJIB dibalik agar tidak melompat.
           const base = lane.points.map((c) => [c.lng, c.lat] as LngLat);
-          const candidate = dir === 'bwd' ? [...base].reverse() : base;
-          if (usable(candidate)) pts = candidate;
+          pts = dir === 'bwd' ? [...base].reverse() : base;
         }
         if (!pts && sceneSeg.centerRail && sceneSeg.centerRail.length >= 2) {
           const base = sceneSeg.centerRail.map((c) => [c.lng, c.lat] as LngLat);
-          const candidate = dir === 'bwd' ? [...base].reverse() : base;
-          if (usable(candidate)) pts = candidate;
+          pts = dir === 'bwd' ? [...base].reverse() : base;
         }
       }
       if (!pts) {
@@ -1745,98 +1754,77 @@ export class MapController {
         pts = dir === laneDir ? built.path : [...built.path].reverse();
       }
       if (pts.length < 2) continue;
+      const nodeStart = seg ? (dir === 'fwd' ? seg.fromNodeId : seg.toNodeId) : null;
+      const nodeEnd = seg ? (dir === 'fwd' ? seg.toNodeId : seg.fromNodeId) : null;
       let renderStartArc = outLenM;
       if (out.length === 0) {
-        // 4B3-FIX4: rel stasiun di sisi belakang kepala kereta agar rangkaian tidak lenyap
-        // saat berhenti di stasiun awal (headArc = 0) — memakai rel stasiun nyata.
-        // Jangkar arc 0 = titik terdekat rel lajur KEDATANGAN (lajur berlawanan arah berangkat)
-        // ke `station.coord`. Badan kereta berdiri di rel kedatangan; setelah berangkat kepala
-        // menyeberang pendek ke rel lajur keberangkatan → transisi fwd↔bwd di ujung rute
-        // kontinu (tanpa lompatan lateral 2×24 m antar lajur). Titik jangkar diproyeksikan ke
-        // segmen rel (bukan verteks terdekat) agar benar-benar di tengah peron x = 0.
-        const departureNodeId = seg ? (dir === 'fwd' ? seg.fromNodeId : seg.toNodeId) : null;
-        const nextStart = pts[0] as LngLat;
-        const stationCoord = departureNodeId
-          ? (this.detailData?.stations.find((st) => st.nodeId === departureNodeId)?.coord ?? null)
-          : null;
-        const anchorPoint: LngLat | null = stationCoord
-          ? [stationCoord.lng, stationCoord.lat]
-          : null;
-        const ownRail = departureNodeId ? this.stationLaneRail(departureNodeId, dir) : null;
-        const arrivalRail = departureNodeId
-          ? this.stationLaneRail(departureNodeId, dir === 'fwd' ? 'bwd' : 'fwd')
-          : null;
-        let leadInPts: LngLat[] | null = null;
-        let afterLeadIn: LngLat[] | null = null;
-        if (
-          anchorPoint &&
-          arrivalRail &&
-          arrivalRail.length >= 2 &&
-          arrivalRail.some((p) => lngLatDistanceM(p, nextStart) <= 80)
-        ) {
-          // Badan kereta berdiri di rel lajur kedatangan; kepala menempuh sisa rel kedatangan
-          // sampai ujung trim, lalu menyeberang pendek (persilangan) ke lajur keberangkatan
-          // di ujung throat stasiun.
-          const arrivalOriented = orientPolylineEndingNear(arrivalRail, nextStart);
-          const tailLead = slicePolylinePrefixAtNearest(arrivalOriented, anchorPoint);
-          const arrivalDepart = slicePolylineSuffixAtNearest(arrivalOriented, anchorPoint);
-          if (tailLead.length >= 1 && arrivalDepart.length >= 2) {
-            leadInPts = tailLead;
-            afterLeadIn = arrivalDepart;
-          }
-        } else if (ownRail && ownRail.length >= 2) {
-          const ownOriented = orientPolylineEndingNear(ownRail, nextStart);
-          if (lngLatDistanceM(ownOriented[ownOriented.length - 1] as LngLat, nextStart) <= 30) {
-            leadInPts = anchorPoint
-              ? slicePolylinePrefixAtNearest(ownOriented, anchorPoint)
-              : ownOriented;
-          }
-        }
-        if (!leadInPts && departureNodeId) {
-          // Fallback: segmen masuk nyata (mis. jalur single dari depo) bila rel koridor terpotong.
-          const incoming = this.incomingSegmentLeadIn(departureNodeId, dir, step.segmentId);
-          if (incoming && incoming.length >= 2 && lngLatDistanceM(incoming[incoming.length - 1] as LngLat, nextStart) <= STATION_LEADIN_SNAP_M) {
-            leadInPts = incoming;
-          }
-        }
-        if (leadInPts) {
-          appendPts(leadInPts);
-          // Jangkar arc 0 = titik node stasiun (tengah badan stasiun), bukan ujung trim koridor.
-          let anchorIdx = out.length - 1;
-          if (!afterLeadIn && anchorPoint) {
-            let bestD = Number.POSITIVE_INFINITY;
-            for (let i = 0; i < out.length; i += 1) {
-              const d = lngLatDistanceM(out[i] as LngLat, anchorPoint);
-              if (d < bestD) {
-                bestD = d;
-                anchorIdx = i;
-              }
+        // 4B3-FIX6: jalur berangkat dari stasiun menempel rel utama lajurnya sendiri dari
+        // ujung belakang → tengah peron (anchor leadInM) → ujung depan → koridor. Tidak ada
+        // lompatan diagonal antar-lajur di tengah stasiun.
+        const startStation = stationRailAt(nodeStart, laneDir);
+        if (startStation) {
+          const oriented = orientPolylineEndingNear(startStation.rail, pts[0] as LngLat);
+          const anchorCoord = nearestPointOnPolyline(oriented, startStation.coord).point;
+          const prefix = slicePolylinePrefixAtNearest(oriented, startStation.coord);
+          if (prefix.length > 0) {
+            appendPts(prefix);
+            if (lngLatDistanceM(out[out.length - 1] as LngLat, anchorCoord) > 0.5) {
+              appendPts([anchorCoord]);
             }
+            leadInM = outLenM;
           }
-          for (let i = 1; i <= anchorIdx; i += 1) {
-            leadInM += lngLatDistanceM(out[i - 1] as LngLat, out[i] as LngLat);
+          const toCorridor = slicePolylineBetweenNearestOriented(oriented, anchorCoord, pts[0] as LngLat);
+          if (toCorridor.length >= 2) {
+            appendPts(toCorridor);
+          } else if (out.length === 0) {
+            appendPts([anchorCoord]);
+            leadInM = 0;
           }
-          // Rel lajur keberangkatan + persilangan pendek dari titik jangkar (setelah leadInM).
-          if (afterLeadIn) appendPts(afterLeadIn);
+          renderStartArc = leadInM;
+        } else if (nodeStart) {
+          // Depo / node non-stasiun: pertahankan fallback segmen masuk nyata menuju koridor.
+          const nextStart = pts[0] as LngLat;
+          const incoming = this.incomingSegmentLeadIn(nodeStart, dir, step.segmentId);
+          if (
+            incoming &&
+            incoming.length >= 2 &&
+            lngLatDistanceM(incoming[incoming.length - 1] as LngLat, nextStart) <= STATION_LEADIN_SNAP_M
+          ) {
+            appendPts(incoming);
+            leadInM = outLenM;
+            renderStartArc = leadInM;
+          }
         }
-        // Arc engine 0 = titik jangkar stasiun (ujung lead-in). Jembatan/persilangan setelah
-        // jangkar masuk ke rentang langkah pertama supaya peta tetap kontinu.
-        renderStartArc = leadInM;
-      } else if (prevArrivalNodeId) {
-        // Jembatani rel koridor yang dipotong footprint stasiun memakai rel utama stasiun
-        // (berlaku untuk semua ukuran stasiun 2..6 jalur, sudut miring, fwd & bwd).
+      } else {
         const last = out[out.length - 1] as LngLat;
         const nextStart = pts[0] as LngLat;
-        if (lngLatDistanceM(last, nextStart) > 2) {
-          const bridge = this.bridgeStationRail(prevArrivalNodeId, last, nextStart, dir);
-          if (bridge) {
+        const startStation = stationRailAt(nodeStart, laneDir);
+        if (startStation) {
+          // Sambungan antar-langkah di stasiun: telusuri rel utama lajur yang sama dari
+          // titik terakhir (tengah peron) sampai tepi koridor langkah baru.
+          const bridge = slicePolylineBetweenNearestOriented(startStation.rail, last, nextStart);
+          if (bridge.length >= 2) {
             appendPts(bridge);
+          } else if (lngLatDistanceM(last, nextStart) > 1.5) {
+            appendPts([startStation.anchor]);
           }
+        } else if (prevArrivalNodeId && lngLatDistanceM(last, nextStart) > 2) {
+          // Depo / node non-stasiun: jembatan rel lama.
+          const bridge = this.bridgeStationRail(prevArrivalNodeId, last, nextStart, dir);
+          if (bridge) appendPts(bridge);
         }
       }
       appendPts(pts);
+      // 4B3-FIX6: langkah yang berakhir di stasiun berhenti tepat di tengah peron pada rel
+      // lajurnya (proyeksi), bukan di titik node mentah yang memicu lompatan lateral 24 m.
+      const endStation = stationRailAt(nodeEnd, laneDir);
+      if (endStation) {
+        const corridorEnd = out[out.length - 1] as LngLat;
+        const tail = slicePolylineBetweenNearestOriented(endStation.rail, corridorEnd, endStation.coord);
+        if (tail.length >= 1) appendPts(tail);
+      }
       stepArcs.push({ engineStart: engineStartArc, engineEnd: engineEndArc, renderStartArc, renderEndArc: 0 });
-      prevArrivalNodeId = seg ? (dir === 'fwd' ? seg.toNodeId : seg.fromNodeId) : null;
+      prevArrivalNodeId = nodeEnd;
       lastStepDir = dir;
     }
     // 4B3-FIX4: stasiun tujuan (ujung rute) juga dijembatani dari ujung koridor ke titik
@@ -1860,19 +1848,8 @@ export class MapController {
           if (tail.length === 1) appendPts([out[out.length - 1] as LngLat, tail[0] as LngLat]);
           else appendPts(tail);
         }
-        // Jalur dari depo (to_origin) berakhir di stasiun awal lalu layanan berangkat searah
-        // (tanpa balik arah): ujung rel harus di lajur kedatangan layanan (lajur berlawanan),
-        // sama dengan jangkar awal buildDetailServicePath untuk arah berangkat.
-        if (endAnchorLane === 'opposite') {
-          const oppRail = this.stationLaneRail(
-            prevArrivalNodeId,
-            lastStepDir === 'fwd' ? 'bwd' : 'fwd',
-          );
-          if (oppRail && oppRail.length >= 2) {
-            const centerOpp = nearestPointOnPolyline(oppRail, coord).point;
-            appendPts([centerOpp]);
-          }
-        }
+        // 4B3-FIX6: ujung lintasan tetap di lajur fisik yang sama (tanpa lompatan diagonal
+        // 2×24 m ke lajur lawan di tengah peron saat transisi to_origin → layanan).
       }
     }
     // Tutup rentang render tiap langkah secara kontinu: ujung langkah i = awal langkah i+1
