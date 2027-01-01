@@ -795,6 +795,16 @@ export interface Signal {
   readonly lonLat: Coord;
   readonly speedLimitKmh: number;
   readonly label: string;
+  /**
+   * 4B3-FIX6 — graf sinyal TERARAH per-lajur:
+   *  - `protectedBlockId`: blok TEPAT DI DEPAN tiang searah perjalanan (head sets red).
+   *  - `upstreamSignalIds`: sinyal tepat di BELAKANG tiang searah & selajur (propagasi 1 langkah).
+   *  - `dirSign`: +1 searah `fwd` segmen/stasiun, -1 searah `bwd`.
+   * Opsional agar fixture/SnapshotSignal lama tetap valid; rebuildBlocks selalu mengisinya.
+   */
+  readonly dirSign?: 1 | -1;
+  readonly protectedBlockId?: string | null;
+  readonly upstreamSignalIds?: ReadonlyArray<string>;
 }
 
 /** Papan kecepatan (metadata untuk visualisasi zoom-in Tahap 3C). */
@@ -964,6 +974,8 @@ export interface SignalingState {
   readonly signalDegradedAreas: ReadonlyArray<SignalDegradedArea>;
   readonly policies: SignalingPolicies;
   readonly lastEntryTickByBlock: Readonly<Record<string, number>>;
+  /** 4B3-FIX6 — versi graf sinyal terarah (bukan schemaVersion; schema tetap 9). */
+  readonly graphVersion?: number;
   readonly rebuiltAtNetworkVersion: number;
   readonly rebuiltAtStationVersion: number;
   readonly rebuiltAtElectrificationVersion: number;

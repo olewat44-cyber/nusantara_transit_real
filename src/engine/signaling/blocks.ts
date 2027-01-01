@@ -50,6 +50,13 @@ import type {
 } from '../types';
 import { computeAutoSegmentSpeedKmh, generateSpeedBoards } from './speedLimits';
 
+/**
+ * 4B3-FIX6 — versi graf sinyal terarah (protectedBlockId/upstreamSignalIds/orientasi entry-exit).
+ * Dinaikkan tanpa mengubah `SAVE_SCHEMA_VERSION` (tetap 9): save lama dengan graf versi
+ * sebelumnya otomatis menjalankan `rebuildBlocks` saat deserialize.
+ */
+export const SIGNALING_GRAPH_VERSION = 2;
+
 /** State persinyalan awal (dipakai createNewGame & migrasi v3→v4). */
 export function createInitialSignalingState(): SignalingState {
   return {
@@ -72,6 +79,7 @@ export function createInitialSignalingState(): SignalingState {
       minHeadwaySec: 180,
     },
     lastEntryTickByBlock: {},
+    graphVersion: SIGNALING_GRAPH_VERSION,
     rebuiltAtNetworkVersion: -1,
     rebuiltAtStationVersion: -1,
     rebuiltAtElectrificationVersion: -1,
@@ -247,6 +255,9 @@ function buildStructure(state: GameState, previous: SignalingState): StructuralR
     lonLat: Coord;
     speedLimitKmh: number;
     label: string;
+    dirSign: 1 | -1;
+    protectedBlockId: string | null;
+    upstreamSignalIds: string[];
   }>();
   const blocksBySegment: Record<string, string[]> = {};
   const singleTrackBlockBySegment = new Map<string, string>();
@@ -271,6 +282,9 @@ function buildStructure(state: GameState, previous: SignalingState): StructuralR
       branchBlockIds: [],
       nextSignalIds: [],
       nextBlockIds: [],
+      dirSign: draft.id.endsWith('-bwd') ? -1 : draft.lane === 'bwd' ? -1 : 1,
+      protectedBlockId: draft.blockId,
+      upstreamSignalIds: [],
     });
   };
 
@@ -703,6 +717,7 @@ function buildStructure(state: GameState, previous: SignalingState): StructuralR
             : undefined;
         const governed = afterPlatform ?? firstBlock;
         draft.governedBlockIds = governed ? [governed.id] : [];
+        draft.protectedBlockId = governed ? governed.id : null;
         const nextAfterGoverned = governed?.nextFwd[0] ?? null;
         draft.nextSignalIds = nextAfterGoverned ? [nextAfterGoverned.signalId] : [];
         draft.nextBlockIds = nextAfterGoverned ? [nextAfterGoverned.blockId] : [];
@@ -773,11 +788,13 @@ function buildStructure(state: GameState, previous: SignalingState): StructuralR
           const branchNextSignals = [...exitIds, ...(throughSignalId ? [throughSignalId] : [])];
           entry.governedBlockIds = branchBlocks;
           entry.branchBlockIds = branchBlocks;
+          entry.protectedBlockId = firstPlatformId;
           entry.nextSignalIds = branchNextSignals;
           entry.nextBlockIds = branchBlocks.map(() => (first ? first.blockId : ''));
         } else {
           entry.governedBlockIds = [];
           entry.branchBlockIds = [];
+          entry.protectedBlockId = null;
           entry.nextSignalIds = [];
           entry.nextBlockIds = [];
         }
@@ -820,6 +837,7 @@ function buildStructure(state: GameState, previous: SignalingState): StructuralR
       entry.label = `Masuk Depo ${dp.name}`;
       entry.governedBlockIds = [lead.fwd, lead.bwd, ...trackIds];
       entry.branchBlockIds = [...trackIds];
+      entry.protectedBlockId = lead.fwd;
       entry.nextSignalIds = [];
       entry.nextBlockIds = trackIds.map(() => '');
     }
@@ -851,12 +869,32 @@ function buildStructure(state: GameState, previous: SignalingState): StructuralR
       const draft = signalDrafts.get(exitId);
       if (draft) {
         draft.governedBlockIds = [first.blockId];
+        draft.protectedBlockId = first.blockId;
         draft.nextSignalIds = b2 ? [b2.signalId] : [];
         draft.nextBlockIds = b2 ? [b2.blockId] : [];
       }
       createdExitIds.push(exitId);
     }
     depotExitSignalIds.set(dp.id, createdExitIds);
+  }
+
+  // ── 3b. Graf sinyal terarah: upstream 1 langkah searah & selajur ─────────────
+  for (const s of signalDrafts.values()) {
+    if (s.protectedBlockId === null) {
+      s.protectedBlockId = s.blockId ?? s.governedBlockIds[0] ?? null;
+    }
+    s.dirSign = s.id.endsWith('-bwd') ? -1 : s.lane === 'bwd' ? -1 : 1;
+  }
+  for (const s of signalDrafts.values()) {
+    const upstream: string[] = [];
+    for (const u of signalDrafts.values()) {
+      if (u.id === s.id) continue;
+      if (u.dirSign !== s.dirSign) continue;
+      if (u.lane !== s.lane && u.lane !== 'both' && s.lane !== 'both') continue;
+      if (u.nextSignalIds.includes(s.id)) upstream.push(u.id);
+    }
+    upstream.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    s.upstreamSignalIds = upstream;
   }
 
   // ── 4. Susun hasil akhir & topologi stasiun ─────────────────────────────────
@@ -903,6 +941,9 @@ function buildStructure(state: GameState, previous: SignalingState): StructuralR
       lonLat: s.lonLat,
       speedLimitKmh: s.speedLimitKmh,
       label: s.label,
+      dirSign: s.dirSign,
+      protectedBlockId: s.protectedBlockId,
+      upstreamSignalIds: s.upstreamSignalIds,
     });
   }
   signals.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -1199,6 +1240,7 @@ export function rebuildBlocks(state: GameState): GameState {
     routes: reconciled.routes,
     testProbes: reconciled.testProbes,
     lastEntryTickByBlock: reconciled.lastEntryTickByBlock,
+    graphVersion: SIGNALING_GRAPH_VERSION,
     rebuiltAtNetworkVersion: state.networkVersion,
     rebuiltAtStationVersion: state.stationVersion,
     rebuiltAtElectrificationVersion: state.electrificationVersion,
@@ -1214,6 +1256,13 @@ export function needsBlockRebuild(state: GameState): boolean {
   if (sig.rebuiltAtNetworkVersion !== state.networkVersion) return true;
   if (sig.rebuiltAtStationVersion !== state.stationVersion) return true;
   if (sig.rebuiltAtElectrificationVersion !== state.electrificationVersion) return true;
+  if ((sig.graphVersion ?? 0) !== SIGNALING_GRAPH_VERSION) return true;
+  // Save lama: sinyal tanpa graf terarah wajib dibangun ulang.
+  for (const signal of sig.signals) {
+    if (typeof signal.dirSign !== 'number') return true;
+    if (typeof signal.protectedBlockId === 'undefined') return true;
+    if (!Array.isArray(signal.upstreamSignalIds)) return true;
+  }
   return false;
 }
 

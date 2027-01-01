@@ -640,6 +640,8 @@ export interface StationSignalAnchor {
   readonly signalId: string;
   readonly kind: SignalKind;
   readonly lane: 'fwd' | 'bwd';
+  /** Arah hadap sinyal: +1 searah fwd stasiun, -1 arah lawan (bwd). */
+  readonly dirSign: 1 | -1;
   readonly coord: Coord;
   readonly stationId: string;
 }
@@ -1138,6 +1140,7 @@ export function computeStationLayout(input: StationLayoutInput): StationLayout {
       signalId,
       kind,
       lane,
+      dirSign: lane === 'bwd' ? -1 : 1,
       coord: toWorldLocal(x, y),
       stationId: station.id,
     });
@@ -1155,6 +1158,7 @@ export function computeStationLayout(input: StationLayoutInput): StationLayout {
       signalId: sig.id,
       kind: 'block',
       lane: 'bwd',
+      dirSign: -1,
       coord: toWorldLocal(-L * 0.12, y + SIGNAL_SIDE_OFFSET_M),
       stationId: station.id,
     });
@@ -1750,6 +1754,8 @@ export interface DetailSignalAnchor {
   readonly signalId: string;
   readonly coord: Coord;
   readonly source: 'station' | 'block' | 'depot';
+  readonly lane?: 'fwd' | 'bwd' | 'both';
+  readonly dirSign?: 1 | -1;
 }
 
 export interface DetailBoardAnchor {
@@ -2052,7 +2058,13 @@ export function buildDetailScene(input: DetailSceneInput): DetailScene {
       seamTransitionBySegment[transition.segmentId] = entry;
     }
     for (const anchor of layout.signalAnchors) {
-      signalAnchors.push({ signalId: anchor.signalId, coord: anchor.coord, source: 'station' });
+      signalAnchors.push({
+        signalId: anchor.signalId,
+        coord: anchor.coord,
+        source: 'station',
+        lane: anchor.lane,
+        dirSign: anchor.dirSign,
+      });
     }
     for (const board of layout.boardAnchors) {
       boardAnchorsRaw.push({
@@ -2318,7 +2330,13 @@ export function buildDetailScene(input: DetailSceneInput): DetailScene {
         highlight: blockState(block, segment, powerOut),
       });
       for (const anchor of anchors) {
-        signalAnchors.push({ signalId: anchor.signalId, coord: anchor.coord, source: 'block' });
+        signalAnchors.push({
+          signalId: anchor.signalId,
+          coord: anchor.coord,
+          source: 'block',
+          lane: anchor.lane,
+          dirSign: anchor.lane === 'bwd' ? -1 : 1,
+        });
       }
     }
 

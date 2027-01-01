@@ -601,9 +601,13 @@ export class SignalingOverlay {
         slot.className = 'nt-sigcapsule__slot';
         capsule.appendChild(slot);
       }
+      const dir = document.createElement('div');
+      dir.className = 'nt-sigmark__dir';
+      dir.setAttribute('aria-hidden', 'true');
       const caption = document.createElement('div');
       caption.className = 'nt-sigmark__caption';
       el.appendChild(capsule);
+      el.appendChild(dir);
       el.appendChild(caption);
       this.attachInteractivity(el, item.key, 'signal', item.id);
     } else if (item.kind === 'board') {
@@ -664,6 +668,16 @@ export class SignalingOverlay {
       if (el.dataset['draw'] === cacheKey) return;
       el.dataset['draw'] = cacheKey;
       el.dataset['aspect'] = signal.aspect;
+      const dirSign: 1 | -1 =
+        signal.dirSign === -1 || (signal.dirSign === undefined && signal.lane === 'bwd') ? -1 : 1;
+      el.dataset['dir'] = dirSign === -1 ? 'bwd' : 'fwd';
+      el.dataset['direction'] = dirSign === -1 ? 'bwd' : 'fwd';
+      el.dataset['lane'] = signal.lane;
+      const dirEl = el.children[1] as HTMLElement | undefined;
+      if (dirEl && dirEl.classList.contains('nt-sigmark__dir')) {
+        const glyph = dirSign === -1 ? '\u25C0' : '\u25B6';
+        if (dirEl.textContent !== glyph) dirEl.textContent = glyph;
+      }
       const capsule = el.firstElementChild as HTMLElement | null;
       if (capsule) {
         capsule.classList.toggle('is-compact', !labelVisible && this.lastViewport.zoom < 15.8);

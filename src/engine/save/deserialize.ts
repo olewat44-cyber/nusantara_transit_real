@@ -9,7 +9,14 @@ import { computeLaaPower } from '../electrification/power';
 import { polylineLength } from '../network/geometry';
 import { recomputeSegmentConnectivity } from '../network/graph';
 import { depotTrackCount } from '../stations';
-import { createInitialSignalingState, needsBlockRebuild, rebuildBlocks } from '../signaling/blocks';
+import {
+  SIGNALING_GRAPH_VERSION,
+  createInitialSignalingState,
+  needsBlockRebuild,
+  rebuildBlocks,
+} from '../signaling/blocks';
+
+export { SIGNALING_GRAPH_VERSION };
 import type {
   Coord,
   GameState,
@@ -358,7 +365,22 @@ function rebuildSignalingStructure(record: Record<string, unknown>): Record<stri
     const initial = createInitialSignalingState();
     const normalized = (isRecord(rawSignaling) ? { ...initial, ...rawSignaling } : initial) as unknown as Record<string, unknown>;
     const prepared = { ...record, signaling: normalized } as unknown as GameState;
-    const wasStale = !isRecord(rawSignaling) || needsBlockRebuild(prepared);
+    // 4B3-FIX6: save dengan graf sinyal lama (tanpa protectedBlockId/upstreamSignalIds atau
+    // graphVersion < SIGNALING_GRAPH_VERSION) wajib rebuildBlocks meski versi jaringan sama.
+    const rawSignals = isRecord(rawSignaling) && Array.isArray(rawSignaling['signals'])
+      ? rawSignaling['signals']
+      : null;
+    const oldGraph =
+      rawSignals === null ||
+      rawSignals.some(
+        (sig) =>
+          !isRecord(sig) ||
+          typeof sig['dirSign'] !== 'number' ||
+          typeof sig['protectedBlockId'] === 'undefined' ||
+          !Array.isArray(sig['upstreamSignalIds']),
+      ) ||
+      (isRecord(rawSignaling) && rawSignaling['graphVersion'] !== SIGNALING_GRAPH_VERSION);
+    const wasStale = !isRecord(rawSignaling) || oldGraph || needsBlockRebuild(prepared);
     const rebuilt = rebuildBlocks(prepared);
     const previousVersion = isRecord(rawSignaling) && typeof rawSignaling['version'] === 'number' ? rawSignaling['version'] : 0;
     const nextSignaling = wasStale ? rebuilt.signaling : { ...rebuilt.signaling, version: previousVersion };
