@@ -1017,16 +1017,29 @@ export function computeStationLayout(input: StationLayoutInput): StationLayout {
     bwd: Math.max(1, Math.floor(platformCount / 2)),
   };
   const loopsPerSide = Math.max(loopsByLane.fwd, loopsByLane.bwd);
-  const throatStep = Math.max(
-    8,
-    Math.min(turn * 0.5, (Math.max(4, mainSwitchHalf) - 6) / Math.max(1, loopsPerSide)),
-  );
   interface LoopInfo {
     readonly halfInner: number;
     readonly corner: number;
     readonly innerY: number;
     readonly outerY: number;
   }
+  /** Kurva-S C¹ (Hermite halus, tangent horizontal di kedua ujung) untuk wesel belok. */
+  const smoothS = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): Array<{ readonly x: number; readonly y: number }> => {
+    const run = Math.abs(x1 - x0);
+    const steps = Math.max(6, Math.ceil(run / 4));
+    const pts: Array<{ readonly x: number; readonly y: number }> = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      const ease = t * t * (3 - 2 * t);
+      pts.push({ x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * ease });
+    }
+    return pts;
+  };
   const loopInfos: Record<'fwd' | 'bwd', LoopInfo[]> = { fwd: [], bwd: [] };
   for (const lane of ['fwd', 'bwd'] as const) {
     const side = lane === 'fwd' ? -1 : 1;
@@ -1036,16 +1049,22 @@ export function computeStationLayout(input: StationLayoutInput): StationLayout {
       const outerAbs = loopBaseY + k * loopStep;
       const innerY = side * innerAbs;
       const outerY = side * outerAbs;
-      const halfInner = Math.max(4, mainSwitchHalf - k * throatStep);
-      const corner = Math.max(2, halfInner - throatStep);
+      // Jalur belok k menempel ke jalur dalam (main/loop sebelumnya) pada titik wesel;
+      // transisi C¹ memakai run memadai agar Δbearing per 5 m tetap halus.
+      const halfInner = Math.max(
+        8,
+        k === 0 ? mainSwitchHalf : (loopInfos[lane][k - 1]?.corner ?? mainSwitchHalf),
+      );
+      const delta = Math.abs(outerY - innerY);
+      const maxRun = Math.max(4, halfInner - Math.max(4, halfInner * 0.25));
+      const run = Math.max(6, Math.min(delta * 1.5, maxRun));
+      const corner = Math.max(2, halfInner - run);
       loopInfos[lane].push({ halfInner, corner, innerY, outerY });
-      const pts: Array<{ readonly x: number; readonly y: number }> = [
-        { x: -halfInner, y: innerY },
-        { x: -corner, y: outerY },
-        { x: corner, y: outerY },
-        { x: halfInner, y: innerY },
-      ];
-      // Titik ujung diagonal loop tepat di titik wesel pada jalur lurus pasangannya.
+      const left = smoothS(-halfInner, innerY, -corner, outerY);
+      const middle = [{ x: -corner, y: outerY }, { x: corner, y: outerY }];
+      const right = smoothS(corner, outerY, halfInner, innerY);
+      const pts = [...left, ...middle.slice(1), ...right.slice(1)];
+      // Titik ujung loop tepat di titik wesel pada jalur lurus pasangannya.
       turnouts.push(
         toWorldLocal(-halfInner, innerY),
         toWorldLocal(-corner, outerY),

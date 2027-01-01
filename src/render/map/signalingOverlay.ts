@@ -664,7 +664,16 @@ export class SignalingOverlay {
   private applyElementState(el: HTMLElement, item: DesiredElement, labelVisible: boolean): void {
     if (item.kind === 'signal' && item.signal) {
       const signal = item.signal;
-      const cacheKey = signal.aspect + ':' + labelVisible + ':' + String(this.interactive) + ':' + String(this.lastViewport.zoom < 15.8);
+      const cacheKey =
+        signal.aspect +
+        ':' +
+        signal.aspectReason +
+        ':' +
+        labelVisible +
+        ':' +
+        String(this.interactive) +
+        ':' +
+        String(this.lastViewport.zoom < 15.8);
       if (el.dataset['draw'] === cacheKey) return;
       el.dataset['draw'] = cacheKey;
       el.dataset['aspect'] = signal.aspect;
