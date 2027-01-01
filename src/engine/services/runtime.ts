@@ -1010,20 +1010,32 @@ function stepRunMotion(
   // berjalan normal di jalur utama menuju stasiun awal (dulu tertahan `hauling_out` sampai
   // tiba di stasiun, sehingga kartu menampilkan "hauling_out" sepanjang perjalanan).
   let phaseAfterMove: ServiceRun['phase'] = next.phase;
-  if (next.phase === 'hauling_out' && next.pathKind === 'to_origin') {
-    // 4B3-FIX6: bila node depo tidak ada di path (depo tanpa nodeId / rute lintas depo),
-    // pakai ujung langkah pertama sebagai batas keluar depo — jangan pernah membiarkan
-    // fase `hauling_out` terkunci selamanya (dulu kartu menulis "Keluar depo" 8 jam).
-    const firstStep = next.pathSegments[0];
-    const secondStep = next.pathSegments[1];
-    const throatArc = depotThroatArcM(state, next) ?? (firstStep ? firstStep.endArcM : null);
-    if (throatArc !== null) {
-      const lenM = runTrainLengthM(state, next);
-      const tailArc = newArc - lenM;
-      // Pengaman ganda: begitu kepala sudah masuk langkah ke-3 (jelas jauh di luar area
-      // depo), fase wajib sudah `running` walau ekor belum terhitung keluar.
-      const headWellOut = secondStep !== undefined && newArc >= secondStep.endArcM - 1e-6;
-      if (tailArc >= throatArc || headWellOut) phaseAfterMove = 'running';
+  if (next.phase === 'hauling_out') {
+    if (next.pathKind !== 'to_origin') {
+      // Fase lama dari save yang pathKind-nya sudah layanan utama → jangan pernah terkunci.
+      phaseAfterMove = 'running';
+    } else {
+      // 4B3-FIX6: transisi ditentukan oleh EKOR gerbong terakhir yang melewati batas leher
+      // depo (bukan kepala). Bila node depo tidak ada di path, pakai ujung langkah pertama.
+      const firstStep = next.pathSegments[0];
+      const secondStep = next.pathSegments[1];
+      const throatArc = depotThroatArcM(state, next) ?? (firstStep ? firstStep.endArcM : null);
+      if (throatArc !== null) {
+        const lenM = runTrainLengthM(state, next);
+        const dirArc = next.directionArc === -1 ? -1 : 1;
+        const tailArc = dirArc === 1 ? newArc - lenM : newArc + lenM;
+        const tailCleared = dirArc === 1 ? tailArc >= throatArc : tailArc <= throatArc;
+        // Pengaman ganda: begitu kepala sudah jauh melewati langkah ke-2 (jelas di jaringan
+        // utama), fase wajib `running` walau panjang rangkaian ekstrem.
+        const headWellOut =
+          secondStep !== undefined &&
+          (dirArc === 1
+            ? newArc >= secondStep.endArcM - 1e-6
+            : newArc <= secondStep.startArcM + 1e-6);
+        if (tailCleared || headWellOut) phaseAfterMove = 'running';
+      } else {
+        phaseAfterMove = 'running';
+      }
     }
   }
 
@@ -1073,13 +1085,144 @@ function depotThroatArcM(state: GameState, run: ServiceRun): number | null {
   const nodeId = depot?.nodeId ?? null;
   if (!nodeId) return null;
   const segById = new Map(state.segments.map((seg) => [seg.id, seg]));
-  let throat: number | null = null;
   for (const step of run.pathSegments) {
     const seg = segById.get(step.segmentId);
     if (!seg) continue;
-    if (seg.fromNodeId === nodeId || seg.toNodeId === nodeId) throat = step.endArcM;
+    if (seg.fromNodeId === nodeId || seg.toNodeId === nodeId) {
+      // Langkah PERTAMA yang menyentuh node depo = leher keluar depo; jangan ditimpa
+      // oleh langkah lain yang kebetulan kembali menyentuh node yang sama.
+      return run.directionArc === -1 ? step.startArcM : step.endArcM;
+    }
   }
-  return throat;
+  return null;
+}
+
+interface RunNodeArc {
+  readonly arc: number;
+  readonly travelLane: 'fwd' | 'bwd';
+}
+
+function travelLaneForStep(dirSign: 1 | -1, step: ServiceRouteSegment): 'fwd' | 'bwd' {
+  if (dirSign === 1) return step.dir;
+  return step.dir === 'fwd' ? 'bwd' : 'fwd';
+}
+
+/** Arc node pada lintasan run (dest node diutamakan = sisi datang) + lajur jelajah. */
+function nodeArcOnRun(state: GameState, run: ServiceRun, nodeId: string): RunNodeArc | null {
+  const dirSign: 1 | -1 = run.directionArc === -1 ? -1 : 1;
+  const segById = new Map(state.segments.map((seg) => [seg.id, seg]));
+  let originHit: RunNodeArc | null = null;
+  for (const step of run.pathSegments) {
+    const seg = segById.get(step.segmentId);
+    if (!seg) continue;
+    const travelLane = travelLaneForStep(dirSign, step);
+    const originNode =
+      dirSign === 1
+        ? step.dir === 'fwd'
+          ? seg.fromNodeId
+          : seg.toNodeId
+        : step.dir === 'fwd'
+          ? seg.toNodeId
+          : seg.fromNodeId;
+    const destNode =
+      dirSign === 1
+        ? step.dir === 'fwd'
+          ? seg.toNodeId
+          : seg.fromNodeId
+        : step.dir === 'fwd'
+          ? seg.fromNodeId
+          : seg.toNodeId;
+    const originArc = dirSign === 1 ? step.startArcM : step.endArcM;
+    const destArc = dirSign === 1 ? step.endArcM : step.startArcM;
+    if (destNode === nodeId) return { arc: destArc, travelLane };
+    if (originNode === nodeId && originHit === null) originHit = { arc: originArc, travelLane };
+  }
+  return originHit;
+}
+
+/** Arc masuk sebuah blok segmen di lintasan run (untuk tiang sinyal stasiun exit/through). */
+function blockEntryArcOnRun(state: GameState, run: ServiceRun, blockId: string): number | null {
+  const block = state.signaling.blocks.find((b) => b.id === blockId);
+  if (!block || !block.segmentId) return null;
+  const seg = state.segments.find((sg) => sg.id === block.segmentId);
+  if (!seg || seg.lengthM <= 0) return null;
+  const dirSign: 1 | -1 = run.directionArc === -1 ? -1 : 1;
+  for (const step of run.pathSegments) {
+    if (step.segmentId !== block.segmentId) continue;
+    const travelLane = travelLaneForStep(dirSign, step);
+    const lane = block.lane === 'both' ? travelLane : block.lane;
+    const offFromFrom = lane === 'fwd' ? block.startOffsetM : seg.lengthM - block.startOffsetM;
+    const ratio = Math.max(0, Math.min(1, offFromFrom / seg.lengthM));
+    const span = step.endArcM - step.startArcM;
+    return step.dir === 'fwd' ? step.startArcM + ratio * span : step.startArcM + (1 - ratio) * span;
+  }
+  return null;
+}
+
+/**
+ * 4B3-FIX6 — sinyal terdekat DI DEPAN kepala pada jalur & arah aktif yang sama.
+ * Aspek dihitung dengan `evaluateSignalAspect(..., { inferOwnRoute: true })` yang identik
+ * dengan SignalingOverlay/snapshot untuk sinyal tersebut → kartu `Sinyal depan` 100% cocok.
+ */
+function resolveAheadSignalForRun(state: GameState, run: ServiceRun): string | null {
+  const dirSign: 1 | -1 = run.directionArc === -1 ? -1 : 1;
+  const segById = new Map(state.segments.map((seg) => [seg.id, seg]));
+  const priorityOf = (id: string): number => {
+    if (id.startsWith('sig-entry-')) return 0;
+    if (id.startsWith('sig-through-') || id.startsWith('sig-exit-')) return 1;
+    return 2;
+  };
+  let best: { id: string; dist: number } | null = null;
+  for (const sig of state.signaling.signals) {
+    let mastArc: number | null = null;
+    if (sig.segmentId) {
+      const step = run.pathSegments.find((s) => s.segmentId === sig.segmentId);
+      if (!step) continue;
+      const seg = segById.get(sig.segmentId);
+      if (!seg || seg.lengthM <= 0) continue;
+      const travelLane = travelLaneForStep(dirSign, step);
+      if (sig.lane !== 'both' && sig.lane !== travelLane) continue;
+      const physicalOffsetM = sig.lane === 'bwd' ? seg.lengthM - sig.offsetM : sig.offsetM;
+      const ratio = Math.max(0, Math.min(1, physicalOffsetM / seg.lengthM));
+      const span = step.endArcM - step.startArcM;
+      mastArc = step.dir === 'fwd' ? step.startArcM + ratio * span : step.startArcM + (1 - ratio) * span;
+    } else if (sig.stationId) {
+      const station = state.stations.find((st) => st.id === sig.stationId);
+      const info = nodeArcOnRun(state, run, station?.nodeId ?? '');
+      if (!info) continue;
+      if (sig.lane !== 'both' && sig.lane !== info.travelLane) continue;
+      if (sig.kind === 'entry') {
+        mastArc = info.arc;
+      } else {
+        const protectedArc = sig.protectedBlockId
+          ? blockEntryArcOnRun(state, run, sig.protectedBlockId)
+          : null;
+        mastArc = protectedArc ?? info.arc;
+      }
+    } else if (sig.depotId) {
+      const depot = state.depots.find((dp) => dp.id === sig.depotId);
+      const info = nodeArcOnRun(state, run, depot?.nodeId ?? '');
+      if (!info) continue;
+      if (sig.lane !== 'both' && sig.lane !== info.travelLane) continue;
+      mastArc = info.arc;
+    }
+    if (mastArc === null || !Number.isFinite(mastArc)) continue;
+    const isAhead = dirSign === 1 ? mastArc > run.pathArcM + 1e-6 : mastArc < run.pathArcM - 1e-6;
+    if (!isAhead) continue;
+    const dist = Math.abs(mastArc - run.pathArcM);
+    const better =
+      best === null ||
+      dist < best.dist - 1e-6 ||
+      (Math.abs(dist - best.dist) <= 1e-6 &&
+        (priorityOf(sig.id) < priorityOf(best.id) ||
+          (priorityOf(sig.id) === priorityOf(best.id) && sig.id < best.id)));
+    if (better) {
+      best = { id: sig.id, dist };
+    }
+    // Sinyal entry stasiun = gerbang datang; exit/through sesudahnya tidak boleh menutupi
+    // entry yang berada lebih dekat di depan kepala kereta (dist sudah memilih terdekat).
+  }
+  return best ? best.id : null;
 }
 
 function routeIndexAt(segments: ReadonlyArray<ServiceRouteSegment>, arcM: number): number {
@@ -1153,6 +1296,33 @@ function handlePathEnd(
   return { ...run, speedKmh: 0, targetSpeedKmh: 0 };
 }
 
+/**
+ * 4B3-FIX6 — sinkronkan `aheadSignalId/aheadSignalAspect` seluruh run dengan graf aspek
+ * final (`inferOwnRoute: true`) yang sama dengan SignalingOverlay. Dipanggil setelah langkah
+ * layanan & setelah persinyalan (interlocking/probe) agar kartu tidak pernah basi.
+ */
+export function syncAheadSignals(state: GameState): GameState {
+  const services = state.services;
+  const runIds = Object.keys(services.activeRuns);
+  if (runIds.length === 0) return state;
+  let aheadChanged = false;
+  const nextRuns: Record<string, ServiceRun> = { ...services.activeRuns };
+  for (const runId of runIds) {
+    const run = services.activeRuns[runId];
+    if (!run) continue;
+    const nextId = resolveAheadSignalForRun(state, run);
+    const nextAspect = nextId
+      ? evaluateSignalAspect(state, nextId, { inferOwnRoute: true }).aspect
+      : null;
+    if (run.aheadSignalId !== nextId || run.aheadSignalAspect !== nextAspect) {
+      nextRuns[runId] = { ...run, aheadSignalId: nextId, aheadSignalAspect: nextAspect };
+      aheadChanged = true;
+    }
+  }
+  if (!aheadChanged) return state;
+  return { ...state, services: { ...services, activeRuns: nextRuns } };
+}
+
 /** Langkah tick layanan (dminta engine setiap tick 6 dtk permainan). */
 export function stepServicesTick(
   state: GameState,
@@ -1199,5 +1369,5 @@ export function stepServicesTick(
     { ...state, fleet: { ...state.fleet, units, fleetVersion: state.fleet.fleetVersion + 1 } },
     { ...services, activeRuns: nextRuns },
   );
-  return { state: nextState, events };
+  return { state: syncAheadSignals(nextState), events };
 }

@@ -40,7 +40,7 @@ import { emptyLedgerMonth, ensureLedgerMonth, initialBudgetEnvelope } from './ec
 import { applyDepotUpgrade, applyStationRenovation, applyStationUpgrade, degradeStationsDaily } from './stations';
 import { applyFleetCommand, createInitialFleetState, stepFleetTick } from './fleet';
 import { stepShuntingTasks } from './fleet/shunting';
-import { applyServiceCommand, createInitialServiceState, stepServicesTick } from './services';
+import { applyServiceCommand, createInitialServiceState, stepServicesTick, syncAheadSignals } from './services';
 import type { Phase4B2Command } from './commands';
 import type { Phase4ACommand } from './commands';
 import { applyTrackCompletion, recomputeSegmentConnectivity } from './network';
@@ -694,6 +694,8 @@ export function tick(state: GameState): TickResult {
 
   // Langkah 9: persinyalan, interlocking, token, kereta uji & gangguan signalDegraded (SYS-06, SYS-11).
   next = stepSignaling(next, tickNo).state;
+  // 4B3-FIX6: aspek sinyal bisa berubah di langkah 9 → sinkronkan `Sinyal depan` kartu.
+  next = syncAheadSignals(next);
 
   // Langkah 10: pembukaan wilayah R1–R12                              [kontrak Tahap 7]
   // Langkah 11: event sistem & notifikasi                               [kontrak Tahap 3/6]
