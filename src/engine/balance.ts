@@ -1190,10 +1190,18 @@ export const FALLBACK_BLOCK_MOUNTAIN_M = 1200;
 
 /** Kecepatan maksimum jalur belok/peron stasiun (wajib < 50 km/j). */
 export const STATION_PLATFORM_LOOP_MAX_KMH = 40;
+/** 4B3-FIX7 — batas kecepatan wesel belok & jalur belok stasiun (30–40 km/j sesuai aturan). */
+export const STATION_LOOP_TURNOUT_MAX_KMH = 40;
 /** Kecepatan maksimum jalur simpan/siding (wajib < 50 km/j). */
 export const STATION_SIDING_MAX_KMH = 30;
 /** [PROPOSED] Panjang blok virtual peron & siding stasiun (meter). */
 export const STATION_LOOP_BLOCK_LENGTH_M = 500;
+/** 4B3-FIX7 — setengah panjang blok peron (meter) di sekitar tengah peron (node stasiun). */
+export const STATION_PLATFORM_HALF_ARC_M = STATION_LOOP_BLOCK_LENGTH_M / 2;
+/** 4B3-FIX7 — clearance pelepasan ekor setelah ujung keluar blok peron (meter). */
+export const STATION_BLOCK_CLEARANCE_M = 8;
+/** 4B3-FIX7 — setengah panjang zona belok/wesel stasiun di sekitar arc node (meter). */
+export const STATION_LOOP_HALF_ZONE_M = STATION_PLATFORM_HALF_ARC_M + 60;
 export const STATION_SIDING_BLOCK_LENGTH_M = 300;
 
 /** Kecepatan otomatis jalur utama (km/j) menurut radius & kepadatan belokan. */
@@ -1232,6 +1240,10 @@ export const MAX_MIN_HEADWAY_SEC = 3600;
 
 /** [PROPOSED] Margin berhenti sebelum batas blok (meter) & panjang kereta uji default. */
 export const SPAD_STOP_MARGIN_M = 1;
+/** 4B3-FIX7 — jarak pengereman target SEBELUM tiang sinyal merah (meter). */
+export const SIGNAL_STOP_TARGET_MARGIN_M = 8;
+/** 4B3-FIX7 — clamp keras anti-SPAD SEBELUM tiang (meter); wajib > SPAD_STOP_MARGIN_M. */
+export const SIGNAL_HARD_STOP_MARGIN_M = 2;
 /** [PROPOSED] Toleransi deteksi SPAD (meter): kelebihan jarak henti di atas ini dianggap SPAD. */
 export const SPAD_DETECT_TOLERANCE_M = 0.5;
 export const PROBE_TRAIN_DEFAULT_LENGTH_M = 100;
@@ -1255,6 +1267,11 @@ export const SIGNAL_DEGRADED_HEADWAY_SEC = 600;
 export const SIGNAL_DEGRADED_MAX_TRAINS_PER_AREA = 1;
 /** [PROPOSED] Durasi default gangguan uji sandbox (2 jam). */
 export const SIGNAL_DEGRADED_TEST_DEFAULT_TICKS = SIGNAL_DEGRADED_DURATION_MIN_HOURS * TICKS_PER_HOUR;
+
+/** 4B3-FIX7 — durasi `departing_prepare` (Sinyal keluar kuning, kereta masih diam). */
+export const SERVICE_DEPART_PREPARE_SEC = 2.5;
+/** 4B3-FIX7 — radius tahan merah Sinyal masuk/keluar saat kereta mendekat untuk berhenti (meter). */
+export const STATION_APPROACH_HOLD_M = 600;
 
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

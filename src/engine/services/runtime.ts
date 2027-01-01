@@ -6,6 +6,15 @@
  */
 
 import { FLEET_MODELS, TRAIN_SIM_TIME_SCALE, trainTimeScaleFactor } from '../balance';
+import {
+  SERVICE_DEPART_PREPARE_SEC,
+  SIGNAL_HARD_STOP_MARGIN_M,
+  SIGNAL_STOP_TARGET_MARGIN_M,
+  STATION_LOOP_HALF_ZONE_M,
+  STATION_LOOP_TURNOUT_MAX_KMH,
+  STATION_PLATFORM_HALF_ARC_M,
+  STATION_PLATFORM_LOOP_MAX_KMH,
+} from '../balance';
 import type {
   FleetUnit,
   GameState,
@@ -19,10 +28,15 @@ import type {
 import {
   computeOccupiedBlocks,
   evaluateSignalAspect,
+  runAssignedTrackForStation,
+  runStationNodeArc,
   runTrainLengthM,
+  runUsesStationBlocks,
+  stationSignalMastArcOnRun,
   type SignalAspectContext,
 } from '../signaling/aspects';
 import { findDepotToDepotRoute, findDepotToStationRoute, type RailRoute } from './pathfinding';
+import { stationExitSignalId } from '../signaling/blocks';
 
 /** Angka tempo dinas [PROPOSED] — satu sumber untuk engine, UI & tes. */
 export const SERVICE_TIMING = {
@@ -251,6 +265,57 @@ function clampSpeed(value: number, max: number): number {
   return Math.max(0, Math.min(max, value));
 }
 
+/**
+ * 4B3-FIX7 — pemilihan jalur stasiun (`assignStationTrack`).
+ * - Kereta yang BERHENTI (isStop) wajib memakai jalur belok/peron. Untuk stasiun
+ *   `platformTracks >= 3` pilih jalur belok PALING DEKAT jalur langsung (k=0) yang masih
+ *   kosong; bila penuh, jalur peron kosong berikutnya; TIDAK PERNAH jalur langsung.
+ * - Kereta LEWAT (isStop: false) memakai jalur langsung (block `through`) atau jalur peron
+ *   k=0 bila stasiun tidak punya jalur langsung.
+ * - Mengembalikan indeks jalur peron (k >= 0) atau -1 untuk jalur langsung.
+ * - `occupiedPlatformK` = indeks jalur peron lajur travelLane yang terisi kereta lain.
+ */
+export function assignStationTrack(
+  state: GameState,
+  stationId: string,
+  travelLane: 'fwd' | 'bwd',
+  isStop: boolean,
+  occupiedPlatformK: ReadonlySet<number>,
+): number {
+  const station = state.stations.find((st) => st.id === stationId);
+  if (!station) return -1;
+  const platformKs = state.signaling.blocks
+    .filter(
+      (b) =>
+        b.stationId === stationId &&
+        b.kind === 'platform' &&
+        (b.lane === travelLane || b.lane === 'both'),
+    )
+    .map((b) => b.index)
+    .sort((a, b) => a - b);
+  if (platformKs.length === 0) return -1;
+  if (!isStop) {
+    // Lewat: jalur langsung bila ada blok `through`; bila tidak, jalur peron k=0
+    // (stasiun tanpa jalur belok — jalur peron MASUK Jalur langsungnya).
+    const hasThrough =
+      station.hasThroughTrack ||
+      state.segments.some(
+        (seg) =>
+          seg.status === 'active' &&
+          (seg.fromNodeId === station.nodeId || seg.toNodeId === station.nodeId) &&
+          seg.tracks === 2,
+      );
+    return hasThrough ? -1 : platformKs[0] ?? 0;
+  }
+  // Berhenti: jalur belok terdekat jalur langsung (k terkecil) yang kosong; lalu k berikutnya.
+  for (const k of platformKs) {
+    if (!occupiedPlatformK.has(k)) return k;
+  }
+  // Semua jalur peron lajur ini terisi: TIDAK PERNAH berhenti di jalur langsung —
+  // pakai jalur belok terdekat; okupansi tetap tercatat sehingga sinyal menjaga rangkaian.
+  return platformKs[0] ?? 0;
+}
+
 export function dwellSecFor(kind: ServiceRun['kind']): number {
   return kind === 'krl' ? SERVICE_TIMING.krlDwellSec : SERVICE_TIMING.kajjDwellSec;
 }
@@ -345,6 +410,8 @@ export function prepareKajjDispatch(
           speedKmh: 0,
           targetSpeedKmh: 0,
           awaitingLocoReason: null,
+          // 4B3-FIX7: jalur peron stasiun tujuan (belok vs langsung) untuk peron & sinyal.
+          stationTracks: assignPathStationTracks(state, approach.segments, approach.stops, 1, undefined, run.id),
         };
       }
     }
@@ -393,17 +460,117 @@ export function buildServicePath(
   };
 }
 
+/**
+ * 4B3-FIX7 — tetapkan jalur stasiun (belok vs langsung) untuk SEMUA pemberhentian path
+ * searah `directionArc` (murni; deterministik). Dipakai renderer (peron) & aspek sinyal.
+ */
+export function assignPathStationTracks(
+  state: GameState,
+  pathSegments: ReadonlyArray<ServiceRouteSegment>,
+  stops: ReadonlyArray<ServicePathStop>,
+  directionArc: 1 | -1,
+  occupiedByOthers?: ReadonlyMap<string, string>,
+  excludeTrainId?: string,
+): Record<string, number> {
+  const segById = new Map(state.segments.map((seg) => [seg.id, seg]));
+  const stationByNodeId = new Map<string, string>();
+  for (const st of state.stations) if (st.nodeId) stationByNodeId.set(st.nodeId, st.id);
+  const occupied =
+    occupiedByOthers ??
+    computeOccupiedBlocks(state, excludeTrainId);
+  const blocksById = new Map(state.signaling.blocks.map((b) => [b.id, b]));
+  const laneOfStation = new Map<string, 'fwd' | 'bwd'>();
+  for (const step of pathSegments) {
+    const seg = segById.get(step.segmentId);
+    if (!seg) continue;
+    const travelLane: 'fwd' | 'bwd' =
+      directionArc === 1 ? step.dir : step.dir === 'fwd' ? 'bwd' : 'fwd';
+    const dir1 = directionArc === 1;
+    const originNode = dir1
+      ? step.dir === 'fwd'
+        ? seg.fromNodeId
+        : seg.toNodeId
+      : step.dir === 'fwd'
+        ? seg.toNodeId
+        : seg.fromNodeId;
+    const destNode = dir1
+      ? step.dir === 'fwd'
+        ? seg.toNodeId
+        : seg.fromNodeId
+      : step.dir === 'fwd'
+        ? seg.fromNodeId
+        : seg.toNodeId;
+    for (const nodeId of [originNode, destNode]) {
+      const stationId = stationByNodeId.get(nodeId);
+      if (stationId && !laneOfStation.has(stationId)) laneOfStation.set(stationId, travelLane);
+    }
+  }
+  const result: Record<string, number> = {};
+  for (const stop of stops) {
+    const lane = laneOfStation.get(stop.stationId);
+    if (!lane) continue;
+    // Jalur peron lajur ini yang terisi kereta lain/probe saat penetapan.
+    const occupiedK = new Set<number>();
+    for (const blockId of occupied.keys()) {
+      const block = blocksById.get(blockId);
+      if (!block || block.stationId !== stop.stationId || block.kind !== 'platform') continue;
+      if (block.lane !== lane && block.lane !== 'both') continue;
+      occupiedK.add(block.index);
+    }
+    result[stop.stationId] = assignStationTrack(state, stop.stationId, lane, stop.isStop, occupiedK);
+  }
+  return result;
+}
+
 /** State machine gerak satu run selama `dtSec`. Mengembalikan run baru (atau null bila selesai). */
 interface ComplianceResult {
   readonly limitKmh: number;
   readonly capMps: number;
   /** Target rem (8–12 m sebelum tiang/blok) untuk kurva pengereman halus. */
   readonly stopAtArc: number | null;
-  /** Batas keras anti-SPAD: kepala tidak boleh melewati tiang/blok (~0,5 m sebelum). */
+  /** Batas keras anti-SPAD: kepala tidak boleh melewati tiang/blok (~2 m sebelum). */
   readonly hardStopAtArc: number | null;
   readonly reason: ServiceRun['blockingReason'];
   readonly aspect: 'green' | 'yellow' | 'red' | null;
   readonly signalId: string | null;
+  /** 4B3-FIX7 — alasan clamp keras anti-SPAD (red_signal / signal_fault / power_out / dll). */
+  readonly hardReason: ServiceRun['blockingReason'];
+  readonly hardSignalId: string | null;
+}
+
+/**
+ * 4B3-FIX7 — zona wesel belok/jalur belok aktif bila stasiun (diberhentikan run ini dengan
+ * jalur belok k>=0) berada dalam STATION_LOOP_HALF_ZONE_M dari kepala (masuk ATAU keluar).
+ * Mengembalikan indeks jalur belok, atau null bila di luar zona jalur langsung/lewat.
+ */
+function stationLoopZoneOfRun(
+  state: GameState,
+  run: ServiceRun,
+  nextStop: ServicePathStop | null,
+): number | null {
+  const check = (stationId: string, nodeArc: number | null, lane: 'fwd' | 'bwd' | null): number | null => {
+    if (nodeArc === null || !Number.isFinite(nodeArc)) return null;
+    const k = lane
+      ? runAssignedTrackForStation(state, run, stationId, lane)
+      : (run.stationTracks?.[stationId] ?? null);
+    if (typeof k !== 'number' || k < 0) return null;
+    if (Math.abs(run.pathArcM - nodeArc) >= STATION_LOOP_HALF_ZONE_M) return null;
+    return k;
+  };
+  if (nextStop && nextStop.isStop) {
+    const info = runStationNodeArc(state, run, nextStop.stationId);
+    const hit = check(nextStop.stationId, nextStop.arcM, info?.lane ?? null);
+    if (hit !== null) return hit;
+  }
+  const lastId = run.lastPassedStationId;
+  if (lastId) {
+    const info = runStationNodeArc(state, run, lastId);
+    if (info) {
+      const hit = check(lastId, info.arc, info.lane);
+      if (hit !== null) return hit;
+    }
+  }
+  return null;
 }
 
 /** Evaluasi batas kecepatan & sinyal di depan kereta (Tahap 4B3). */
@@ -422,6 +589,8 @@ function evaluateCompliance(
   let reason: ServiceRun['blockingReason'] = 'none';
   let aspect: 'green' | 'yellow' | 'red' | null = 'green';
   let signalId: string | null = null;
+  let hardReason: ServiceRun['blockingReason'] = null;
+  let hardSignalId: string | null = null;
   const dirSign = run.directionArc;
   const aheadDist = (arc: number): number => Math.abs(arc - run.pathArcM);
   const isAhead = (arc: number): boolean =>
@@ -431,10 +600,21 @@ function evaluateCompliance(
   if (nextStop && nextStop.isStop) {
     const d = Math.abs(nextStop.arcM - run.pathArcM);
     if (d < 140) {
-      limitKmh = Math.min(limitKmh, 40);
-      capMps = Math.min(capMps, 40 / 3.6);
+      limitKmh = Math.min(limitKmh, STATION_LOOP_TURNOUT_MAX_KMH);
+      capMps = Math.min(capMps, STATION_LOOP_TURNOUT_MAX_KMH / 3.6);
       if (reason === 'none') reason = 'station_approach';
     }
+  }
+
+  // 4B3-FIX7 — kecepatan terbatas saat jalur belok: masuk wesel belok (pendekatan), berjalan
+  // di jalur belok, dan keluar wesel belok (pelepasan stasiun) — selalu ≤ 40 km/j, jadi
+  // tidak ada kereta 80–100 km/j menusuk wesel. Zona = |arc − node arc| < STATION_LOOP_HALF_ZONE_M
+  // untuk stasiun yang diberhentikan run ini di lajur belok (bukan stasiun lewat jalur langsung).
+  const zoneK = stationLoopZoneOfRun(state, run, nextStop);
+  if (zoneK !== null) {
+    limitKmh = Math.min(limitKmh, STATION_PLATFORM_LOOP_MAX_KMH);
+    capMps = Math.min(capMps, STATION_PLATFORM_LOOP_MAX_KMH / 3.6);
+    if (reason === 'none') reason = 'station_loop';
   }
 
   // Gangguan signalDegraded → maks 25 km/j.
@@ -474,6 +654,8 @@ function evaluateCompliance(
           }
           if (hardStopAtArc === null || aheadDist(hardArc) < aheadDist(hardStopAtArc)) {
             hardStopAtArc = hardArc;
+            hardReason = 'power_out';
+            hardSignalId = null;
           }
         }
       }
@@ -501,6 +683,8 @@ function evaluateCompliance(
       }
       if (hardStopAtArc === null || aheadDist(hardArc) < aheadDist(hardStopAtArc)) {
         hardStopAtArc = hardArc;
+        hardReason = 'single_track_wait';
+        hardSignalId = step.segmentId;
       }
       break;
     }
@@ -675,6 +859,8 @@ function evaluateCompliance(
     interface AheadSignalCandidate {
       readonly id: string;
       readonly mastArc: number;
+      /** false = sinyal jalur lain yang tidak mengikat kereta ini saat sehat. */
+      readonly relevant: boolean;
     }
     const signalCandidates: AheadSignalCandidate[] = [];
     for (const sig of state.signaling.signals) {
@@ -684,7 +870,29 @@ function evaluateCompliance(
         const info = nodeOnPath(st?.nodeId);
         if (!info) continue;
         if (sig.lane !== 'both' && sig.lane !== info.travelLane) continue;
-        signalCandidates.push({ id: sig.id, mastArc: info.arc });
+        // 4B3-FIX7 — pisahkan jalur langsung vs jalur belok peron:
+        // - kereta berhenti di peron (assigned >= 0) hanya patuh Sinyal keluar jalur itu,
+        //   bukan Sinyal langsung (through) atau Sinyal keluar jalur peron lain;
+        // - kereta lewat (assigned -1) hanya patuh Sinyal langsung, bukan Sinyal keluar peron.
+        const assigned = runAssignedTrackForStation(
+          state,
+          run,
+          sig.stationId,
+          info.travelLane,
+        );
+        let relevant = true;
+        if (sig.kind === 'through' && assigned !== null && assigned !== -1) relevant = false;
+        if (sig.kind === 'exit' && assigned !== null) {
+          if (assigned === -1) relevant = false;
+          else {
+            const expectedExit = stationExitSignalId(sig.stationId, info.travelLane, assigned);
+            if (sig.id !== expectedExit) relevant = false;
+          }
+        }
+        const stationMast = runUsesStationBlocks(run)
+          ? stationSignalMastArcOnRun(state, run, sig.stationId, sig.kind)
+          : null;
+        signalCandidates.push({ id: sig.id, mastArc: stationMast ?? info.arc, relevant });
         continue;
       }
       if (sig.depotId) {
@@ -692,7 +900,7 @@ function evaluateCompliance(
         const info = nodeOnPath(dp?.nodeId);
         if (!info) continue;
         if (sig.lane !== 'both' && sig.lane !== info.travelLane) continue;
-        signalCandidates.push({ id: sig.id, mastArc: info.arc });
+        signalCandidates.push({ id: sig.id, mastArc: info.arc, relevant: true });
         continue;
       }
       if (!sig.segmentId) continue;
@@ -720,7 +928,7 @@ function evaluateCompliance(
           step.dir === 'fwd'
             ? step.startArcM + ratio * span
             : step.startArcM + (1 - ratio) * span;
-        signalCandidates.push({ id: sig.id, mastArc });
+        signalCandidates.push({ id: sig.id, mastArc, relevant: true });
       }
     }
     if (signalCandidates.length > 0) {
@@ -734,12 +942,29 @@ function evaluateCompliance(
         trainId: runId,
         trainClass,
         propulsion,
-        precomputed: { occupied: occupiedAll, locked: lockedMap },
+        // 4B3-FIX7: pengereman ahead memakai okupansi kereta/probe LAIN (bukan okupansi
+        // diri sendiri yang bisa membuat sinyal di depan merah palsu saat tumpang-tindih
+        // blok peron ↔ blok segmen pertama). Overlay/display tetap memakai okupansi penuh.
+        precomputed: { occupied: occupiedByOthers, locked: lockedMap },
       };
       const cache = new Map();
-      let nearestRed: { id: string; boundary: number; hardArc: number; dist: number } | null = null;
+      let nearestRed: {
+        id: string;
+        boundary: number;
+        hardArc: number;
+        dist: number;
+        reason: ServiceRun['blockingReason'];
+        faulted: boolean;
+      } | null = null;
       for (const candidate of signalCandidates) {
-        if (!isAhead(candidate.mastArc)) continue;
+        // Sinyal di luar rentang lintasan (mis. tiang keluar di ujung/akhir path) tidak
+        // boleh menahan/memperlambat kereta yang berhenti sebelum tiang tersebut.
+        if (candidate.mastArc < -0.5 || candidate.mastArc > run.pathLengthM + 0.5) continue;
+        const signalAhead =
+          dirSign === 1
+            ? candidate.mastArc > run.pathArcM + 1e-6
+            : candidate.mastArc < run.pathArcM - 1e-6;
+        if (!signalAhead) continue;
         const distToMast = aheadDist(candidate.mastArc);
         if (distToMast > 1500) continue;
         // Sinyal stasiun/depo dengan blok keluar pertama (exit/through) memerintah
@@ -751,11 +976,38 @@ function evaluateCompliance(
         ) {
           continue;
         }
-        const aspectDetail = evaluateSignalAspect(state, candidate.id, ctx, cache);
-        if (aspectDetail.aspect !== 'red') continue;
-        // Target berhenti 10 m SEBELUM tiang (8–12 m sesuai aturan operasi).
+        let aspectDetail: ReturnType<typeof evaluateSignalAspect> | null;
+        try {
+          aspectDetail = evaluateSignalAspect(state, candidate.id, ctx, cache);
+        } catch {
+          aspectDetail = null;
+        }
+        // 4B3-FIX7: sinyal rusak/tak terdefinisi/gangguan = WAJIB dianggap MERAH
+        // (fail-safe F7-5): sinyal hilang, aspek tak valid, blok yang dijaganya gagal
+        // terverifikasi, atau signalDegraded/fault → kandidat merah keras 'signal_fault'.
+                const sig = state.signaling.signals.find((sg) => sg.id === candidate.id);
+        const sigBroken =
+          !sig ||
+          !Array.isArray(sig.governedBlockIds) ||
+          !Array.isArray(sig.nextSignalIds) ||
+          sig.governedBlockIds.some((bid) => !state.signaling.blocks.some((b) => b.id === bid));
+        const aspectValid =
+          aspectDetail !== null &&
+          (aspectDetail.aspect === 'green' ||
+            aspectDetail.aspect === 'yellow' ||
+            aspectDetail.aspect === 'red');
+        const degradedFault =
+          aspectDetail === null ||
+          aspectDetail.signalDegraded === true ||
+          aspectDetail.reason === 'missing-signal' ||
+          aspectDetail.reason === 'signal-degraded' ||
+          aspectDetail.reason.includes('fault');
+        const faulted = sigBroken || !aspectValid || degradedFault;
+        if (!faulted && !candidate.relevant) continue;
+        if (!faulted && aspectDetail !== null && aspectDetail.aspect !== 'red') continue;
+        // Target berhenti: 8 m SEBELUM tiang (safeStopArcM = mastArc − 8).
         // Sinyal exit/through di ujung lintasan berdiri di titik akhir peron: jangan
-        // memerintah berhenti 10 m sebelum ujung peron karena kereta takkan pernah
+        // memerintah berhenti sebelum ujung peron karena kereta takkan pernah
         // mencapai pemberhentian stasiun (dwelling/turnaround).
         const isEndOfPath =
           candidate.mastArc >= run.pathLengthM - 0.5 ||
@@ -763,12 +1015,29 @@ function evaluateCompliance(
         const boundary = isEndOfPath
           ? candidate.mastArc
           : dirSign === 1
-            ? candidate.mastArc - 10
-            : candidate.mastArc + 10;
-        const hardArc = dirSign === 1 ? candidate.mastArc - 0.5 : candidate.mastArc + 0.5;
+            ? candidate.mastArc - SIGNAL_STOP_TARGET_MARGIN_M
+            : candidate.mastArc + SIGNAL_STOP_TARGET_MARGIN_M;
+        // Clamp keras anti-SPAD: 2 m sebelum tiang; kepala TIDAK BOLEH melewatinya
+        // (kecepatan dipaksa 0 dan posisi dibatasi tepat sebelum menulis posisi baru).
+        const hardArc =
+          dirSign === 1
+            ? candidate.mastArc - SIGNAL_HARD_STOP_MARGIN_M
+            : candidate.mastArc + SIGNAL_HARD_STOP_MARGIN_M;
         const distToBoundary = aheadDist(boundary);
+        const thisReason: ServiceRun['blockingReason'] = faulted
+          ? 'signal_fault'
+          : distToBoundary <= 90
+            ? 'red_signal'
+            : 'yellow_caution';
         if (nearestRed === null || distToBoundary < nearestRed.dist) {
-          nearestRed = { id: candidate.id, boundary, hardArc, dist: distToBoundary };
+          nearestRed = {
+            id: candidate.id,
+            boundary,
+            hardArc,
+            dist: distToBoundary,
+            reason: thisReason,
+            faulted,
+          };
         }
       }
       if (
@@ -777,14 +1046,16 @@ function evaluateCompliance(
       ) {
         stopAtArc = nearestRed.boundary;
         signalId = nearestRed.id;
-        reason = nearestRed.dist <= 90 ? 'red_signal' : 'yellow_caution';
-        aspect = nearestRed.dist <= 90 ? 'red' : 'yellow';
+        reason = nearestRed.reason;
+        aspect = nearestRed.faulted ? 'red' : nearestRed.dist <= 90 ? 'red' : 'yellow';
       }
       if (
         nearestRed !== null &&
         (hardStopAtArc === null || aheadDist(nearestRed.hardArc) < aheadDist(hardStopAtArc))
       ) {
         hardStopAtArc = nearestRed.hardArc;
+        hardReason = nearestRed.faulted ? 'signal_fault' : 'red_signal';
+        hardSignalId = nearestRed.id;
       }
     }
     const reasonNow: string = reason ?? 'none';
@@ -792,6 +1063,7 @@ function evaluateCompliance(
     if (
       stopAtArc !== null &&
       reasonNow !== 'red_signal' &&
+      reasonNow !== 'signal_fault' &&
       reasonNow !== 'single_track_wait' &&
       reasonNow !== 'power_out' &&
       aspectNow === 'yellow'
@@ -801,7 +1073,17 @@ function evaluateCompliance(
     }
   }
 
-  return { limitKmh, capMps, stopAtArc, hardStopAtArc, reason, aspect, signalId };
+  return {
+    limitKmh,
+    capMps,
+    stopAtArc,
+    hardStopAtArc,
+    reason,
+    aspect,
+    signalId,
+    hardReason,
+    hardSignalId,
+  };
 }
 
 function stepRunMotion(
@@ -830,7 +1112,13 @@ function stepRunMotion(
   if (next.departureDelaySec > 0) {
     return { ...next, departureDelaySec: Math.max(0, next.departureDelaySec - dtSec) };
   }
-  if (next.phase === 'coupling' || next.phase === 'dwelling' || next.phase === 'turning_around') {
+  if (
+    next.phase === 'coupling' ||
+    next.phase === 'dwelling' ||
+    next.phase === 'turning_around' ||
+    next.phase === 'departing' ||
+    next.phase === 'departing_prepare'
+  ) {
     // Kopling KAJJ dikendalikan shuntingTasks (1 pemilik); dinas tidak boleh menyelesaikannya lebih awal.
     if (
       next.phase === 'coupling' &&
@@ -838,9 +1126,11 @@ function stepRunMotion(
     ) {
       return next;
     }
-    const remaining = next.phaseRemainingSec - dtSec;
-    if (remaining > 0) {
-      return { ...next, phaseRemainingSec: remaining, speedKmh: 0, targetSpeedKmh: 0 };
+    if (next.phase !== 'departing' && next.phase !== 'departing_prepare') {
+      const remaining = next.phaseRemainingSec - dtSec;
+      if (remaining > 0) {
+        return { ...next, phaseRemainingSec: remaining, speedKmh: 0, targetSpeedKmh: 0 };
+      }
     }
     // Transisi keluar fase diam.
     if (next.phase === 'coupling') {
@@ -862,9 +1152,12 @@ function stepRunMotion(
         directionArc: 1,
         speedKmh: 0,
         targetSpeedKmh: 0,
+        // 4B3-FIX7: tetapkan jalur peron untuk pemberhentian pada path pendekatan.
+        stationTracks: assignPathStationTracks(state, approach.segments, approach.stops, 1, undefined, runId),
       };
     }
     if (next.phase === 'dwelling') {
+      // 4B3-FIX7 — urutan keberangkatan: Merah → Kuning (~2,5 dtk, 'departing') → Hijau → bergerak.
       const atEnd =
         (next.directionArc === 1 && next.pathArcM >= next.pathLengthM - 1) ||
         (next.directionArc === -1 && next.pathArcM <= 1);
@@ -875,10 +1168,122 @@ function stepRunMotion(
           phaseRemainingSec: turnaroundSecFor(next.kind),
           speedKmh: 0,
           targetSpeedKmh: 0,
+          // 4B3-FIX7: balik arah → penetapan jalur stasiun dihitung ulang untuk lajur datang baru.
+          stationTracks: assignPathStationTracks(
+            state,
+            next.pathSegments,
+            next.pathStops,
+            next.direction === 1 ? -1 : 1,
+            undefined,
+            runId,
+          ),
         };
       }
-      return { ...next, phase: 'running', phaseRemainingSec: 0, speedKmh: 0, targetSpeedKmh: 0 };
+      // Bila blok/rute di depan Sinyal keluar terisi atau sinyal error/gangguan:
+      // Sinyal keluar TETAP MERAH dan kereta TIDAK berangkat (tetap diam di peron).
+      const exit = evaluateDepartureExit(state, next, runId);
+      if (exit.faulted || exit.aspect === 'red') {
+        const info = next.lastPassedStationId
+          ? runStationNodeArc(state, next, next.lastPassedStationId)
+          : null;
+        const exitArc = info
+          ? runUsesStationBlocks(next)
+            ? info.arc + info.dirSign * STATION_PLATFORM_HALF_ARC_M
+            : info.arc
+          : next.pathArcM;
+        const distBoundary = Math.abs(exitArc - next.pathArcM);
+        return {
+          ...next,
+          phase: 'dwelling',
+          phaseRemainingSec: 0,
+          speedKmh: 0,
+          targetSpeedKmh: 0,
+          blockingReason: exit.faulted
+            ? 'signal_fault'
+            : exit.reason === 'power_out'
+              ? 'power_out'
+              : distBoundary > 90
+                ? 'yellow_caution'
+                : 'red_signal',
+          aheadSignalId: exit.id,
+          aheadSignalAspect: distBoundary > 90 ? 'yellow' : 'red',
+        };
+      }
+      // Waktu berhenti selesai → masuk 'departing_prepare' (Sinyal keluar kuning ~2,5 dtk,
+      // kereta masih diam).
+      return {
+        ...next,
+        phase: 'departing_prepare',
+        phaseRemainingSec: SERVICE_DEPART_PREPARE_SEC,
+        speedKmh: 0,
+        targetSpeedKmh: 0,
+      };
     }
+    if (next.phase === 'departing' || next.phase === 'departing_prepare') {
+      const atEndDep =
+        (next.directionArc === 1 && next.pathArcM >= next.pathLengthM - 1) ||
+        (next.directionArc === -1 && next.pathArcM <= 1);
+      if (atEndDep && next.pathKind === 'service') {
+        return {
+          ...next,
+          phase: 'turning_around',
+          phaseRemainingSec: turnaroundSecFor(next.kind),
+          speedKmh: 0,
+          targetSpeedKmh: 0,
+          stationTracks: assignPathStationTracks(
+            state,
+            next.pathSegments,
+            next.pathStops,
+            next.direction === 1 ? -1 : 1,
+            undefined,
+            runId,
+          ),
+        };
+      }
+      // Gate keberangkatan: Sinyal keluar merah/gangguan/error/blok depan terisi → TETAP
+      // merah, timer kuning tidak berjalan, kereta tidak berangkat (fail-safe F7-5).
+      const exit = evaluateDepartureExit(state, next, runId);
+      if (exit.faulted || exit.aspect === 'red') {
+        return {
+          ...next,
+          phase: 'departing_prepare',
+          phaseRemainingSec: SERVICE_DEPART_PREPARE_SEC,
+          speedKmh: 0,
+          targetSpeedKmh: 0,
+          blockingReason: exit.faulted ? 'signal_fault' : 'red_signal',
+          aheadSignalId: exit.id,
+          aheadSignalAspect: 'red',
+        };
+      }
+      // Fase kuning (departing_prepare) hanya berjalan bila sinyal keluar benar-benar
+      // kuning/bersih; timer dihitung mundur 2–3 dtk nyata lalu berubah hijau.
+      const yellowReady = exit.aspect === 'yellow' || exit.aspect === 'green';
+      const remaining = yellowReady
+        ? next.phaseRemainingSec - dtSec
+        : SERVICE_DEPART_PREPARE_SEC;
+      if (remaining > 0) {
+        return {
+          ...next,
+          phase: 'departing_prepare',
+          phaseRemainingSec: remaining,
+          speedKmh: 0,
+          targetSpeedKmh: 0,
+          blockingReason: 'none',
+          aheadSignalId: exit.id,
+          aheadSignalAspect: yellowReady ? 'yellow' : 'red',
+        };
+      }
+      return {
+        ...next,
+        phase: 'departing_clear',
+        phaseRemainingSec: 0,
+        speedKmh: 0,
+        targetSpeedKmh: 0,
+        aheadSignalId: exit.id,
+        aheadSignalAspect: 'green',
+      };
+    }
+
     if (next.phase === 'turning_around') {
       const direction: 1 | -1 = next.direction === 1 ? -1 : 1;
       const directionArc: 1 | -1 = direction === 1 ? 1 : -1;
@@ -893,15 +1298,55 @@ function stepRunMotion(
           : Math.max(0, next.pathLengthM - lenM);
       return {
         ...next,
-        phase: 'running',
-        phaseRemainingSec: 0,
+        phase: 'departing_prepare',
+        phaseRemainingSec: SERVICE_DEPART_PREPARE_SEC,
         direction,
         directionArc,
         pathArcM: turnaroundArc,
         speedKmh: 0,
         targetSpeedKmh: 0,
+        stationTracks: assignPathStationTracks(
+          state,
+          next.pathSegments,
+          next.pathStops,
+          directionArc,
+          undefined,
+          runId,
+        ),
       };
     }
+  }
+
+  // 4B3-FIX7 — gerbang fase `departing_clear`: Sinyal keluar harus HIJAU (bebas & tanpa
+  // gangguan). Bila merah/gangguan → kembali 'departing_prepare' (diam). Bila kuning belum
+  // hijau → tetap diam. Begitu hijau, kereta mulai bergerak (≤40 km/j sampai lewat wesel).
+  if (next.phase === 'departing_clear') {
+    const exit = evaluateDepartureExit(state, next, runId);
+    if (exit.faulted || exit.aspect === 'red') {
+      return {
+        ...next,
+        phase: 'departing_prepare',
+        phaseRemainingSec: SERVICE_DEPART_PREPARE_SEC,
+        speedKmh: 0,
+        targetSpeedKmh: 0,
+        blockingReason: exit.faulted ? 'signal_fault' : 'red_signal',
+        aheadSignalId: exit.id,
+        aheadSignalAspect: 'red',
+      };
+    }
+    if (exit.aspect !== 'green') {
+      return {
+        ...next,
+        phase: 'departing_clear',
+        phaseRemainingSec: 0,
+        speedKmh: 0,
+        targetSpeedKmh: 0,
+        aheadSignalId: exit.id,
+        aheadSignalAspect: 'yellow',
+      };
+    }
+    // Sinyal keluar sudah HIJAU → mulai bergerak pada tick ini (fase `running`).
+    next = { ...next, phase: 'running', phaseRemainingSec: 0, speedKmh: 0, targetSpeedKmh: 0 };
   }
 
   // Fase bergerak.
@@ -939,8 +1384,7 @@ function stepRunMotion(
       );
     }
   }
-  const stopAtArcPreview: number | null = compliance.stopAtArc;
-  if (stopAtArcPreview !== null) {
+  const stopAtArcPreview: number | null = compliance.stopAtArc;  if (stopAtArcPreview !== null) {
     const dStop = Math.abs(stopAtArcPreview - next.pathArcM);
     desiredMps = Math.min(
       desiredMps,
@@ -968,9 +1412,18 @@ function stepRunMotion(
   let travelled = newMps * dtSec;
   let newArc = next.pathArcM + next.directionArc * travelled;
   const hardStopAtArc: number | null = compliance.hardStopAtArc;
+  let hardClamped = false;
   if (hardStopAtArc !== null) {
-    if (next.directionArc === 1 && newArc > hardStopAtArc) newArc = Math.max(next.pathArcM, hardStopAtArc);
-    if (next.directionArc === -1 && newArc < hardStopAtArc) newArc = Math.min(next.pathArcM, hardStopAtArc);
+    if (next.directionArc === 1 && newArc > hardStopAtArc) {
+      newArc = Math.max(next.pathArcM, hardStopAtArc);
+      newMps = 0;
+      hardClamped = true;
+    }
+    if (next.directionArc === -1 && newArc < hardStopAtArc) {
+      newArc = Math.min(next.pathArcM, hardStopAtArc);
+      newMps = 0;
+      hardClamped = true;
+    }
   }
   let arrivedStop: ServicePathStop | null = null;
 
@@ -1038,6 +1491,19 @@ function stepRunMotion(
       }
     }
   }
+  // 4B3-FIX7 — fase `departing_clear` berakhir menjadi `running` begitu kepala melewati
+  // tiang Sinyal keluar (seketika Sinyal keluar merah melindungi blok belakangnya).
+  if (next.phase === 'departing_clear' && next.lastPassedStationId) {
+    const info = runStationNodeArc(state, next, next.lastPassedStationId);
+    if (info) {
+      const exitArc = runUsesStationBlocks(next)
+        ? info.arc + info.dirSign * STATION_PLATFORM_HALF_ARC_M
+        : info.arc;
+      const passedExit =
+        info.dirSign === 1 ? newArc >= exitArc - 1e-6 : newArc <= exitArc + 1e-6;
+      if (passedExit) phaseAfterMove = 'running';
+    }
+  }
 
   // 3 desimal: dt sub-tick kecil (mis. trace 0,25 s) tidak boleh membulatkan akselerasi ke 0.
   const speedKmh = Math.round(newMps * 3.6 * 1000) / 1000;
@@ -1046,18 +1512,22 @@ function stepRunMotion(
     phase: phaseAfterMove,
     pathArcM: newArc,
     speedKmh,
-    targetSpeedKmh: Math.round(desiredMps * 3.6),
+    targetSpeedKmh: Math.round((hardClamped ? 0 : desiredMps) * 3.6),
     currentSegmentId: segInfo.id,
     currentArcM: newArc,
     routeIndex: routeIndexAt(next.pathSegments, newArc),
     nextStopStationId: arrivedStop?.stationId ?? nextStop?.stationId ?? next.nextStopStationId,
-    blockingReason: compliance.reason,
-    activeSpeedLimitKmh: compliance.limitKmh,
-    aheadSignalAspect: compliance.aspect,
-    aheadSignalId: compliance.signalId,
+    blockingReason: hardClamped ? (compliance.hardReason ?? 'red_signal') : compliance.reason,
+    activeSpeedLimitKmh: hardClamped ? 0 : compliance.limitKmh,
+    aheadSignalAspect: hardClamped ? 'red' : compliance.aspect,
+    aheadSignalId: hardClamped ? (compliance.hardSignalId ?? compliance.signalId) : compliance.signalId,
   };
 
   if (arrivedStop) {
+    // 4B3-FIX7: jalur belok ditinjau ulang saat tiba — bila jalur terpilih ternyata telah
+    // ditempati kereta lain dalam waktu menunggu/pindah lajur, pilih jalur peron kosong
+    // berikutnya (jangan pernah berhenti di jalur langsung).
+    const arrivalTrack = trackForArrival(state, next, arrivedStop, runId);
     return {
       ...updated,
       phase: 'dwelling',
@@ -1067,6 +1537,10 @@ function stepRunMotion(
       targetSpeedKmh: 0,
       nextStopStationId: arrivedStop.stationId,
       lastPassedStationId: arrivedStop.stationId,
+      stationTracks:
+        arrivalTrack === null
+          ? next.stationTracks
+          : { ...(next.stationTracks ?? {}), [arrivedStop.stationId]: arrivalTrack },
     };
   }
   if (reachedEnd) {
@@ -1074,6 +1548,139 @@ function stepRunMotion(
     return handlePathEnd(state, { ...updated, pathArcM: arcFixed }, units, events, runId, line);
   }
   return updated;
+}
+
+/**
+ * 4B3-FIX7 — tinjau jalur peron saat KEPALA tiba di peron.
+ * Kembalikan null bila tidak ada stasiun/lajur (biarkan penetapan path sebelumnya).
+ */
+function trackForArrival(
+  state: GameState,
+  run: ServiceRun,
+  stop: ServicePathStop,
+  runId: string,
+): number | null {
+  const station = state.stations.find((st) => st.id === stop.stationId);
+  if (!station?.nodeId) return null;
+  const segById = new Map(state.segments.map((seg) => [seg.id, seg]));
+  let lane: 'fwd' | 'bwd' = run.directionArc === -1 ? 'bwd' : 'fwd';
+  for (const step of run.pathSegments) {
+    if (stop.arcM < step.startArcM - 0.01 || stop.arcM > step.endArcM + 0.01) continue;
+    const seg = segById.get(step.segmentId);
+    if (!seg) continue;
+    lane = travelLaneForStep(run.directionArc === -1 ? -1 : 1, step);
+    break;
+  }
+  // Jalur peron lajur ini yang terisi kereta lain saat ini (kereta ini belum dihitung).
+  const occupied = computeOccupiedBlocks(state, runId);
+  const occupiedK = new Set<number>();
+  for (const [blockId] of occupied) {
+    const block = state.signaling.blocks.find((b) => b.id === blockId);
+    if (!block || block.stationId !== stop.stationId || block.kind !== 'platform') continue;
+    if (block.lane !== lane && block.lane !== 'both') continue;
+    occupiedK.add(block.index);
+  }
+  return assignStationTrack(state, stop.stationId, lane, stop.isStop, occupiedK);
+}
+
+/**
+ * 4B3-FIX7 — id Sinyal keluar milik jalur/arah yang sedang ditinggalkan run.
+ * Dipakai gate keberangkatan ('departing' → 'running'): bila sinyal itu masih
+ * merah/gangguan, kereta WAJIB terus diam di peron.
+ */
+function stationExitSignalIdFor(
+  state: GameState,
+  run: ServiceRun,
+): string | null {
+  const stationId = run.lastPassedStationId;
+  if (!stationId) return null;
+  const station = state.stations.find((st) => st.id === stationId);
+  if (!station?.nodeId) return null;
+  const info = runStationNodeArc(state, run, stationId);
+  let lane: 'fwd' | 'bwd';
+  if (info) {
+    lane = info.lane;
+  } else {
+    const segById = new Map(state.segments.map((seg) => [seg.id, seg]));
+    let found: 'fwd' | 'bwd' | null = null;
+    for (const step of run.pathSegments) {
+      if (run.pathArcM < step.startArcM - 0.01 || run.pathArcM > step.endArcM + 0.01) continue;
+      const seg = segById.get(step.segmentId);
+      if (!seg) continue;
+      found = travelLaneForStep(run.directionArc === -1 ? -1 : 1, step);
+      break;
+    }
+    if (!found) {
+      const firstStep = run.pathSegments[0];
+      if (!firstStep) return null;
+      found = travelLaneForStep(run.directionArc === -1 ? -1 : 1, firstStep);
+    }
+    lane = found;
+  }
+  const assigned = runAssignedTrackForStation(state, run, stationId, lane);
+  const k = typeof assigned === 'number' && assigned >= 1 ? assigned : 0;
+  const exitId = stationExitSignalId(stationId, lane, k);
+  if (state.signaling.signals.some((s) => s.id === exitId)) return exitId;
+  if (assigned === -1) {
+    const throughId = `sig-through-${stationId}-${lane}`;
+    if (state.signaling.signals.some((s) => s.id === throughId)) return throughId;
+  }
+  return exitId;
+}
+
+interface DepartureExitCheck {
+  readonly id: string | null;
+  readonly aspect: 'green' | 'yellow' | 'red';
+  readonly faulted: boolean;
+  readonly reason: 'clear' | 'occupied' | 'fault' | 'power_out' | 'buffer';
+}
+
+/** Evaluasi gerbang Sinyal keluar saat keberangkatan (prepare/clear) dengan fail-safe. */
+function evaluateDepartureExit(
+  state: GameState,
+  run: ServiceRun,
+  runId: string,
+): DepartureExitCheck {
+  const exitId = stationExitSignalIdFor(state, run);
+  if (!exitId) return { id: null, aspect: 'red', faulted: true, reason: 'fault' };
+  const sig = state.signaling.signals.find((s) => s.id === exitId);
+  if (!sig || !Array.isArray(sig.governedBlockIds) || !Array.isArray(sig.nextSignalIds)) {
+    return { id: exitId, aspect: 'red', faulted: true, reason: 'fault' };
+  }
+  if (sig.governedBlockIds.length === 0) {
+    return { id: exitId, aspect: 'red', faulted: false, reason: 'buffer' };
+  }
+  let detail: ReturnType<typeof evaluateSignalAspect> | null;
+  try {
+    detail = evaluateSignalAspect(state, exitId, {
+      trainId: runId,
+      propulsion: run.kind === 'krl' ? 'electric' : 'diesel',
+    });
+  } catch {
+    detail = null;
+  }
+  // Fault/gangguan/unknown pada sinyal keluar = MERAH (fail-safe F7-5).
+  const degraded = detail === null || detail.signalDegraded === true;
+  const missingRef = sig.governedBlockIds.some(
+    (bid) => !state.signaling.blocks.some((b) => b.id === bid),
+  );
+  if (degraded || missingRef || detail === null) {
+    return { id: exitId, aspect: 'red', faulted: true, reason: 'fault' };
+  }
+  // Blok/rute di depan Sinyal keluar terisi kereta/probe LAIN → TETAP MERAH, jangan berangkat.
+  const occupied = computeOccupiedBlocks(state, runId);
+  const blocked = sig.governedBlockIds.some((bid) => occupied.has(bid));
+  if (blocked) {
+    return { id: exitId, aspect: 'red', faulted: false, reason: 'occupied' };
+  }
+  // KRL pada segmen tanpa daya tidak boleh berangkat (power_out).
+  if (run.kind === 'krl' && (detail.powerOut || detail.reason === 'power-out-krl')) {
+    return { id: exitId, aspect: 'red', faulted: false, reason: 'power_out' };
+  }
+  if (run.phase === 'departing_clear') {
+    return { id: exitId, aspect: 'green', faulted: false, reason: 'clear' };
+  }
+  return { id: exitId, aspect: 'yellow', faulted: false, reason: 'clear' };
 }
 
 /**
@@ -1191,7 +1798,10 @@ function resolveAheadSignalForRun(state: GameState, run: ServiceRun): string | n
       const info = nodeArcOnRun(state, run, station?.nodeId ?? '');
       if (!info) continue;
       if (sig.lane !== 'both' && sig.lane !== info.travelLane) continue;
-      if (sig.kind === 'entry') {
+      if (runUsesStationBlocks(run)) {
+        const mast = stationSignalMastArcOnRun(state, run, sig.stationId, sig.kind);
+        mastArc = mast ?? info.arc;
+      } else if (sig.kind === 'entry') {
         mastArc = info.arc;
       } else {
         const protectedArc = sig.protectedBlockId
@@ -1273,6 +1883,8 @@ function handlePathEnd(
       targetSpeedKmh: 0,
       nextStopStationId: originStationId,
       lastPassedStationId: originStationId,
+      // 4B3-FIX7: jalur stasiun untuk seluruh pemberhentian layanan (jalur belok ≥3 jalur).
+      stationTracks: assignPathStationTracks(state, path.segments, path.stops, 1, undefined, runId),
     };
   }
   if (run.phase === 'returning_to_depot') {

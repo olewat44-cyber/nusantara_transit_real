@@ -1038,6 +1038,7 @@ export const STR = {
   svcPhaseHauling: 'Keluar depo',
   svcPhaseCoupling: 'Menggandeng gerbong',
   svcPhaseDwelling: 'Berhenti di stasiun',
+  svcPhaseDeparting: 'Siap berangkat',
   svcPhaseTurning: 'Putar balik',
   svcPhaseRunning: 'Berjalan',
   svcFocusTrain: 'Fokus Kereta',
@@ -1142,6 +1143,10 @@ export function servicePhaseLabel(phase: string | null | undefined): string {
       return STR.svcPhaseHauling;
     case 'dwelling':
       return STR.svcPhaseDwelling;
+    case 'departing':
+    case 'departing_prepare':
+    case 'departing_clear':
+      return STR.svcPhaseDeparting;
     case 'turning_around':
       return STR.svcPhaseTurning;
     case 'running':

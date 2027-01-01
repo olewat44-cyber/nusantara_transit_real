@@ -595,6 +595,11 @@ export type ServicePhase =
   | 'hauling_out'
   | 'running'
   | 'dwelling'
+  /** 4B3-FIX7 — Sinyal keluar kuning ~2–3 dtk (kereta masih diam di peron) sebelum berangkat. */
+  | 'departing'
+  | 'departing_prepare'
+  /** 4B3-FIX7 — Sinyal keluar hijau, kereta mulai berakselerasi keluar peron (≤40 km/j). */
+  | 'departing_clear'
   | 'turning_around'
   | 'returning_to_depot';
 
@@ -603,11 +608,13 @@ export type ServiceBlockingReason =
   | null
   | 'none'
   | 'red_signal'
+  | 'signal_fault'
   | 'occupied_ahead'
   | 'yellow_caution'
   | 'single_track_wait'
   | 'speed_limit'
   | 'station_approach'
+  | 'station_loop'
   | 'power_out'
   | 'signal_degraded';
 
@@ -651,6 +658,14 @@ export interface ServiceRun {
   readonly coachTrackIndex?: number | null;
   readonly coachFrontS?: number | null;
   readonly reservedBlockIds?: ReadonlyArray<string>;
+  /**
+   * 4B3-FIX7 — jalur stasiun terpilih per stasiun pemberhentian:
+   * stationId → indeks jalur peron (0 = jalur belok di sebelah jalur langsung).
+   * Stasiun lewat (isStop: false) atau jalur langsung: kunci `stationId:<k>`
+   * tidak ada (kereta melintas di jalur langsung). Bila stasiun tidak punya jalur belok,
+   * nilai -1 berarti jalur langsung.
+   */
+  readonly stationTracks?: Readonly<Record<string, number>> | null;
 }
 
 export interface ServiceState {

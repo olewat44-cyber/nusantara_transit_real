@@ -55,7 +55,7 @@ import { computeAutoSegmentSpeedKmh, generateSpeedBoards } from './speedLimits';
  * Dinaikkan tanpa mengubah `SAVE_SCHEMA_VERSION` (tetap 9): save lama dengan graf versi
  * sebelumnya otomatis menjalankan `rebuildBlocks` saat deserialize.
  */
-export const SIGNALING_GRAPH_VERSION = 2;
+export const SIGNALING_GRAPH_VERSION = 3;
 
 /** State persinyalan awal (dipakai createNewGame & migrasi v3→v4). */
 export function createInitialSignalingState(): SignalingState {
