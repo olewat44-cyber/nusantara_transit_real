@@ -1951,10 +1951,13 @@ export function App(): React.JSX.Element {
                         </button>
                       </header>
                       <div className="nt-side-panel__section">
-                        {/* 4B3-FIX5: judul di header sudah memuat `label` — tidak diulang di sini. */}
-                        <p className="nt-field__hint" data-testid="train-info-number-meaning">
-                          {fleetNumberDescription(trainInfo.label)}
-                        </p>
+                        {/* 4B3-FIX6: judul header sudah memuat nama kereta — hanya tampilkan arti
+                            nomor armada bila berbeda dari label (mis. "KA 1 Uji Coba" tidak dobel). */}
+                        {fleetNumberDescription(trainInfo.label) !== trainInfo.label ? (
+                          <p className="nt-field__hint" data-testid="train-info-number-meaning">
+                            {fleetNumberDescription(trainInfo.label)}
+                          </p>
+                        ) : null}
                         <p className="nt-entity-card__meta">
                           {STR.trainInfoModel}: {trainInfo.modelName}
                         </p>
