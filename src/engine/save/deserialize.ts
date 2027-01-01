@@ -8,6 +8,12 @@ import { estimateLaa } from '../electrification/cost';
 import { computeLaaPower } from '../electrification/power';
 import { polylineLength } from '../network/geometry';
 import { recomputeSegmentConnectivity } from '../network/graph';
+import { allocId, createIdSeq } from '../network/ids';
+import {
+  projectPointOnPolyline,
+  segmentGeometryPoints,
+  sliceSegmentGeometryAt,
+} from '../network/splitSegment';
 import { depotTrackCount } from '../stations';
 import {
   SIGNALING_GRAPH_VERSION,
@@ -280,6 +286,123 @@ function repairSegmentMetrics(record: Record<string, unknown>): Record<string, u
     next = { ...next, segLaa: fixedLaa };
   }
   return next;
+}
+
+/**
+ * 4B3-FIX8 (F8-2): self-heal save lama — stasiun yang duduk di atas badan segmen aktif tetapi
+ * belum menjadi `fromNodeId`/`toNodeId` dipotong secara atomik pada load (schema tetap 9).
+ */
+function repairUnsplitStations(record: Record<string, unknown>): Record<string, unknown> {
+  const nodesRaw = record['nodes'];
+  const segmentsRaw = record['segments'];
+  const stationsRaw = record['stations'];
+  if (!Array.isArray(nodesRaw) || !Array.isArray(segmentsRaw) || !Array.isArray(stationsRaw)) {
+    return record;
+  }
+  try {
+    const nodes = [...(nodesRaw as TrackNode[])];
+    let segments = [...(segmentsRaw as Segment[])];
+    const stations = [...(stationsRaw as Station[])];
+    let seq = createIdSeq(typeof record['nextEntitySeq'] === 'number' ? (record['nextEntitySeq'] as number) : 0);
+    let changed = false;
+    const segLaaRaw = Array.isArray(record['segLaa']) ? [...(record['segLaa'] as SegLaa[])] : null;
+    let segLaa: SegLaa[] | null = segLaaRaw;
+    for (let si = 0; si < stations.length; si += 1) {
+      const station = stations[si] as Station;
+      if (!station.nodeId) continue;
+      if (station.status === 'removed') continue;
+      const attached = segments.some(
+        (seg) => seg.status === 'active' && (seg.fromNodeId === station.nodeId || seg.toNodeId === station.nodeId),
+      );
+      if (attached) continue;
+      const nodeIndex = nodes.findIndex((node) => node.id === station.nodeId);
+      if (nodeIndex < 0) continue;
+      const node = nodes[nodeIndex] as TrackNode;
+      let targetIndex = -1;
+      let alongM = 0;
+      let splitPoint: Coord | null = null;
+      for (let i = 0; i < segments.length; i += 1) {
+        const seg = segments[i] as Segment;
+        if (seg.status !== 'active') continue;
+        if (seg.fromNodeId === station.nodeId || seg.toNodeId === station.nodeId) continue;
+        const geometry = segmentGeometryPoints(seg);
+        const total = polylineLength(geometry);
+        if (total <= 2) continue;
+        const proj = projectPointOnPolyline(node.coord, geometry);
+        if (proj.distanceM > 60) continue;
+        if (proj.alongM < 1 || proj.alongM > total - 1) continue;
+        const slice = sliceSegmentGeometryAt(geometry, proj.alongM);
+        if (!slice) continue;
+        targetIndex = i;
+        alongM = proj.alongM;
+        splitPoint = slice.splitPoint;
+        break;
+      }
+      if (targetIndex < 0 || !splitPoint) continue;
+      const parent = segments[targetIndex] as Segment;
+      const geometry = segmentGeometryPoints(parent);
+      const slice = sliceSegmentGeometryAt(geometry, alongM);
+      if (!slice) continue;
+      const firstLen = polylineLength(slice.first);
+      const secondLen = polylineLength(slice.second);
+      if (firstLen <= 1 || secondLen <= 1) continue;
+      const t = firstLen / Math.max(firstLen + secondLen, 1);
+      const secondId = allocId(seq, 'seg');
+      const firstCost = Math.round(Math.max(0, parent.buildCost) * t);
+      const first: Segment = {
+        ...parent,
+        toNodeId: station.nodeId,
+        to: splitPoint,
+        lengthM: firstLen,
+        buildCost: firstCost,
+        upgrade: null,
+        geometry: slice.first,
+      };
+      const second: Segment = {
+        ...parent,
+        id: secondId,
+        fromNodeId: station.nodeId,
+        from: splitPoint,
+        lengthM: secondLen,
+        buildCost: Math.max(0, Math.round(parent.buildCost) - firstCost),
+        upgrade: null,
+        geometry: slice.second,
+      };
+      segments.splice(targetIndex, 1, first, second);
+      const nextNodes = [...nodes];
+      nextNodes[nodeIndex] = { ...node, coord: splitPoint, kind: 'station', stationId: station.id };
+      nodes.splice(0, nodes.length, ...nextNodes);
+      if (segLaa) {
+        const parentLaa = segLaa.find((laa) => laa.segmentId === parent.id && laa.status === 'active');
+        if (parentLaa) {
+          segLaa = [
+            ...segLaa,
+            {
+              ...parentLaa,
+              id: allocId(seq, 'laa'),
+              segmentId: secondId,
+              constructionProjectId: null,
+              powered: false,
+              distanceToGarduM: null,
+              poweredByGarduId: null,
+            },
+          ];
+        }
+      }
+      changed = true;
+    }
+    if (!changed) return record;
+    return {
+      ...record,
+      nodes,
+      segments,
+      stations,
+      ...(segLaa ? { segLaa } : {}),
+      nextEntitySeq: seq.next,
+    };
+  } catch {
+    return record;
+  }
 }
 
 /** Hitung ulang flag konektivitas turunan (connectedToStation, connectedTrackCount). */
@@ -558,6 +681,7 @@ export function deserializeState(json: string): DeserializeResult {
   // sebelum validasi invariant, sehingga state lama yang flag-nya basi tetap dapat dipulihkan.
   stateRecord = repairSegmentTracks(stateRecord);
   stateRecord = repairSegmentMetrics(stateRecord);
+  stateRecord = repairUnsplitStations(stateRecord);
   stateRecord = rebuildDerivedConnectivity(stateRecord);
   stateRecord = rebuildLaaPower(stateRecord);
   stateRecord = repairProjectPace(stateRecord);

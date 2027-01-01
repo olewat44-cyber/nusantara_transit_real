@@ -37,6 +37,7 @@ import {
   distanceMeters,
   estimateUpgradeCorridor,
   estimateUpgradeTrack,
+  alignFilletEndpoints,
   findCorridorFromSegment,
   hasAlternativePath,
   materializeTrackChainPayloads,
@@ -45,6 +46,7 @@ import {
   polylineLength,
   projectCoversSegment,
   projectPointOnPolyline,
+  projectPointOnSegmentPolyline,
   pruneOrphanNodes,
   pruneOrphanSwitches,
   recomputeFilletGeometry,
@@ -641,8 +643,12 @@ function handleDemolishTrack(state: GameState, segmentId: string): ConstructionA
       .filter((sw) => sw.segmentIds.length > 0),
     state.nodes,
   );
-  const nodes = pruneOrphanNodes(state.nodes, remaining, [segment.fromNodeId, segment.toNodeId]);
-  const filleted = recomputeFilletGeometry(nodes, remaining);
+  let nodes = pruneOrphanNodes(state.nodes, remaining, [segment.fromNodeId, segment.toNodeId]);
+  let filleted = recomputeFilletGeometry(nodes, remaining);
+  // 4B3-FIX8: jaga ujung geometri tetap menempel ke node pasif derajat 2.
+  const alignedAfterDemolish = alignFilletEndpoints(nodes, filleted);
+  nodes = [...alignedAfterDemolish.nodes];
+  filleted = [...alignedAfterDemolish.segments];
   const conn = recomputeSegmentConnectivity(nodes, filleted, state.stations);
   const nowTick = state.time.totalTick;
   const segLaa = state.segLaa.filter((laa) => laa.segmentId !== segmentId);
@@ -776,6 +782,36 @@ function segmentInUseBySignaling(state: GameState, segmentId: string): boolean {
   );
 }
 
+const AUTO_STATION_SPLIT_RADIUS_M = 60;
+
+/**
+ * 4B3-FIX8: cari segmen aktif yang dilalui koordinat stasiun (polyline, bukan tali busur)
+ * agar penempatan "rel dulu → stasiun" selalu memotong segmen secara atomik meski UI tidak
+ * mengirim `splitSegmentId`.
+ */
+function autoSegmentForStation(
+  state: GameState,
+  coord: Coord,
+): { readonly segment: Segment; readonly alongM: number } | null {
+  let best: { segment: Segment; alongM: number; distanceM: number } | null = null;
+  for (const seg of state.segments) {
+    if (seg.status !== 'active') continue;
+    if (seg.upgrade !== null) continue;
+    const proj = projectPointOnSegmentPolyline(coord, seg);
+    if (proj.distanceM > AUTO_STATION_SPLIT_RADIUS_M) continue;
+    if (
+      proj.alongM < MIN_STATION_SPLIT_MARGIN_M - 1e-9 ||
+      proj.alongM > proj.totalM - MIN_STATION_SPLIT_MARGIN_M + 1e-9
+    ) {
+      continue;
+    }
+    if (!best || proj.distanceM < best.distanceM || (proj.distanceM === best.distanceM && seg.id < best.segment.id)) {
+      best = { segment: seg, alongM: proj.alongM, distanceM: proj.distanceM };
+    }
+  }
+  return best ? { segment: best.segment, alongM: best.alongM } : null;
+}
+
 function handleBuildStation(
   state: GameState,
   coord: Coord,
@@ -855,6 +891,15 @@ function handleBuildStation(
     insertSegment = segment;
     insertAlongM = rawAlong;
     placementCoord = pointAlongPolyline(geometry, rawAlong);
+  } else {
+    // 4B3-FIX8 (F8-2): penempatan stasiun di atas rel eksisting tanpa splitSegmentId tetap
+    // memotong segmen secara atomik di titik proyeksi terdekat.
+    const auto = autoSegmentForStation(state, placementCoord);
+    if (auto) {
+      insertSegment = auto.segment;
+      insertAlongM = auto.alongM;
+      placementCoord = pointAlongPolyline(segmentGeometryPoints(auto.segment), auto.alongM);
+    }
   }
 
   const probe = createRegionProbe(regionData);
@@ -985,10 +1030,28 @@ function handleBuildDepot(
   const depotId = allocId(seq, 'dp');
   const nodeId = allocId(seq, 'node');
   const projectId = allocId(seq, 'prj');
+  // 4B3-FIX8 (F8-2): depo yang ditempatkan di atas rel eksisting juga memotong segmen atomik.
+  let baseState: GameState = state;
+  let finalCoord = coord;
+  let insertedNode = false;
+  const autoSeg = autoSegmentForStation(state, coord);
+  if (autoSeg) {
+    const splitResult = applySegmentSplit(state, autoSeg.segment.id, autoSeg.alongM, {
+      seq,
+      nodeKind: 'depot',
+      depotId,
+      nodeId,
+    });
+    if (splitResult.ok) {
+      baseState = splitResult.state;
+      finalCoord = splitResult.patch.splitCoord;
+      insertedNode = true;
+    }
+  }
   const depot: Depot = {
     id: depotId,
     name,
-    coord,
+    coord: finalCoord,
     kind,
     slots: tracks,
     status: 'constructing',
@@ -998,7 +1061,7 @@ function handleBuildDepot(
     upgradingProjectId: null,
     nodeId,
   };
-  const node: TrackNode = { id: nodeId, coord, kind: 'depot', stationId: null, depotId };
+  const node: TrackNode = { id: nodeId, coord: finalCoord, kind: 'depot', stationId: null, depotId };
   const project = makeProject(
     projectId,
     'depot',
@@ -1010,13 +1073,13 @@ function handleBuildDepot(
     state.time.totalTick,
   );
   let next: GameState = {
-    ...state,
+    ...baseState,
     nextEntitySeq: seq.next,
-    depots: [...state.depots, depot],
-    nodes: [...state.nodes, node],
-    constructionProjects: [...state.constructionProjects, project],
-    stationVersion: state.stationVersion + 1,
-    projectsVersion: state.projectsVersion + 1,
+    depots: [...baseState.depots, depot],
+    nodes: insertedNode ? baseState.nodes : [...baseState.nodes, node],
+    constructionProjects: [...baseState.constructionProjects, project],
+    stationVersion: baseState.stationVersion + 1,
+    projectsVersion: baseState.projectsVersion + 1,
   };
   next = debitCash(next, cost, 'depot', `Bangun depo ${name}`);
   return { ok: true, state: next };
