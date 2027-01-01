@@ -103,7 +103,10 @@ export function findRailRouteByNodes(
   const segsById = new Map<string, Segment>();
   for (const seg of activeSegments(state)) {
     segsById.set(seg.id, seg);
-    const w = segmentLength(seg);
+    // 4B3-FIX8: tie-breaker kapasitas — jalur ganda sedikit lebih disukai daripada jalur
+    // tunggal yang panjangnya sebanding (tidak memaksa memutar jauh).
+    const baseLength = segmentLength(seg);
+    const w = seg.tracks >= 2 ? baseLength : baseLength * 1.01;
     const add = (from: string, to: string, dir: 'fwd' | 'bwd'): void => {
       const list = adjacency.get(from);
       const edge: Edge = { to, segmentId: seg.id, dir, weight: w };

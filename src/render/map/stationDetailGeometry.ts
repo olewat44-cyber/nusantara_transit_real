@@ -289,6 +289,48 @@ export function offsetPolylineM(points: ReadonlyArray<Coord>, lateralM: number):
   return fromPlane(result, origin);
 }
 
+/**
+ * Offset lateral variabel sepanjang polyline (meter). `lateralAt(arcM, totalM)` menerima jarak busur
+ * dari titik pertama. Dipakai untuk wesel transisi `tracks: 2 ↔ tracks: 1` (dua lajur menyatu ke
+ * sumbu di dekat node) tanpa menggeser blok/sinyal.
+ */
+export function offsetPolylineVariableM(
+  points: ReadonlyArray<Coord>,
+  lateralAt: (arcM: number, totalM: number) => number,
+): ReadonlyArray<Coord> {
+  if (points.length === 0) return [];
+  if (points.length === 1) return points.slice();
+  const origin = points[0] as Coord;
+  const plane = toPlane(points, origin);
+  const total = polylineLengthM(points);
+  const arcs: number[] = [0];
+  for (let i = 1; i < plane.length; i += 1) {
+    const a = plane[i - 1] as LocalPoint;
+    const b = plane[i] as LocalPoint;
+    arcs.push((arcs[i - 1] ?? 0) + Math.hypot(b.x - a.x, b.y - a.y));
+  }
+  const result: LocalPoint[] = [];
+  for (let i = 0; i < plane.length; i += 1) {
+    const lateralM = lateralAt(arcs[i] ?? 0, total);
+    const cur = plane[i] as LocalPoint;
+    const prev = i > 0 ? plane[i - 1] : undefined;
+    const next = i < plane.length - 1 ? plane[i + 1] : undefined;
+    const dirA = prev ? unit(cur.x - prev.x, cur.y - prev.y) : null;
+    const dirB = next ? unit(next.x - cur.x, next.y - cur.y) : null;
+    const dir = combineDirections(dirA, dirB);
+    const normal = { x: -dir.y, y: dir.x };
+    let scale = 1;
+    const reference = dirA ?? dirB;
+    if (reference) {
+      const nRef = { x: -reference.y, y: reference.x };
+      const dot = normal.x * nRef.x + normal.y * nRef.y;
+      scale = dot > 0.35 ? 1 / dot : 1 / 0.35;
+    }
+    result.push({ x: cur.x + normal.x * lateralM * scale, y: cur.y + normal.y * lateralM * scale });
+  }
+  return fromPlane(result, origin);
+}
+
 function unit(x: number, y: number): LocalPoint {
   const mag = Math.hypot(x, y);
   if (mag <= 1e-12) return { x: 0, y: 0 };
@@ -2049,6 +2091,20 @@ export function buildDetailScene(input: DetailSceneInput): DetailScene {
     .slice()
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
+  // 4B3-FIX8: node fasilitas (stasiun/depo) memakai transisi seam sendiri; node pasif dipakai
+  // untuk wesel transisi tracks 2 ↔ 1.
+  const facilityNodeIds = new Set<string>();
+  for (const st of stationsSorted) if (st.nodeId) facilityNodeIds.add(st.nodeId);
+  for (const dp of depotsSorted) if (dp.nodeId) facilityNodeIds.add(dp.nodeId);
+  const activeSegmentsForTaper = segments.filter((seg) => seg.status === 'active');
+  const adjacentSingleAt = (nodeId: string, selfId: string): boolean =>
+    activeSegmentsForTaper.some(
+      (other) =>
+        other.id !== selfId &&
+        other.tracks === 1 &&
+        (other.fromNodeId === nodeId || other.toNodeId === nodeId),
+    );
+
   // ── Stasiun ──
   const stationLayouts: StationLayout[] = [];
   const signalAnchors: DetailSignalAnchor[] = [];
@@ -2368,13 +2424,62 @@ export function buildDetailScene(input: DetailSceneInput): DetailScene {
     const laneRails: Array<{ readonly lane: 'fwd' | 'bwd'; readonly points: ReadonlyArray<Coord> }> = [];
     let centerRail: ReadonlyArray<Coord> | null = null;
     if (isDoubleTrack) {
-      // Kedua rel koridor dalam koordinat meter geografis yang sama dengan stasiun.
+      // 4B3-FIX8: transisi tracks 2 ↔ 1 di node pasif — dua lajur menyatu ke sumbu (wesel Y)
+      // sepanjang zona transisi, sehingga tidak ada garis ganda berhenti mendadak / kink.
+      const centerGeometry = segmentGeometryPoints(segment);
+      const centerTotal = polylineLengthM(centerGeometry);
+      const taperFrom =
+        !facilityNodeIds.has(segment.fromNodeId) && adjacentSingleAt(segment.fromNodeId, segment.id);
+      const taperTo =
+        !facilityNodeIds.has(segment.toNodeId) && adjacentSingleAt(segment.toNodeId, segment.id);
+      const taperLenM = Math.min(110, Math.max(20, centerTotal * 0.36));
+      const handSignTaper = signaling.runningHand === 'left' ? -1 : 1;
+      // Sampel rapat di zona transisi agar wesel Y benar-benar melengkung (bukan garis lurus
+      // 900 m dari offset ke sumbu).
+      const taperGeometry: ReadonlyArray<Coord> = (() => {
+        if (!taperFrom && !taperTo) return centerGeometry;
+        const arcs = new Set<number>([0, centerTotal]);
+        const samples = 7;
+        if (taperFrom) {
+          for (let k = 1; k <= samples; k += 1) {
+            arcs.add(Math.min(centerTotal, (taperLenM * k) / samples));
+          }
+        }
+        if (taperTo) {
+          for (let k = 1; k <= samples; k += 1) {
+            arcs.add(Math.max(0, centerTotal - (taperLenM * k) / samples));
+          }
+        }
+        return [...arcs]
+          .sort((a, b) => a - b)
+          .map((arc) => pointAlongPolylineM(centerGeometry, arc));
+      })();
       for (const lane of ['fwd', 'bwd'] as const) {
-        const trimmed = trimCorridorGeometry(
-          corridorLaneGeometry(segment, lane, signaling.runningHand),
-          cutStartM,
-          cutEndM,
-        );
+        let laneGeometry: ReadonlyArray<Coord>;
+        if (taperFrom || taperTo) {
+          const laneLat = (lane === 'fwd' ? -1 : 1) * DETAIL_LANE_HALF_SPACING_M * handSignTaper;
+          laneGeometry = offsetPolylineVariableM(taperGeometry, (arcM) => {
+            let factor = 1;
+            if (taperFrom) factor = Math.min(factor, arcM / taperLenM);
+            if (taperTo) factor = Math.min(factor, (centerTotal - arcM) / taperLenM);
+            return laneLat * Math.max(0, Math.min(1, factor));
+          });
+          // Titik ujung transisi tepat di sumbu node (tanpa celah).
+          const firstGeom = laneGeometry[0];
+          const lastGeom = laneGeometry[laneGeometry.length - 1];
+          if (taperFrom && firstGeom && centerGeometry[0]) {
+            laneGeometry = [centerGeometry[0], ...laneGeometry.slice(1)];
+          }
+          if (taperTo && lastGeom && centerGeometry[centerGeometry.length - 1]) {
+            laneGeometry = [
+              ...laneGeometry.slice(0, -1),
+              centerGeometry[centerGeometry.length - 1] as Coord,
+            ];
+          }
+        } else {
+          laneGeometry = corridorLaneGeometry(segment, lane, signaling.runningHand);
+        }
+        const trimmed = trimCorridorGeometry(laneGeometry, cutStartM, cutEndM);
         if (trimmed.length >= 2) laneRails.push({ lane, points: trimmed });
       }
     } else {
